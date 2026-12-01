@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     vision_model_base_url: str = ''
     vision_model_api_key: str = Field(default='', repr=False)
     vision_model_timeout_seconds: float = Field(default=45, gt=0)
+    speech_asr_base_url: str = ''
+    speech_asr_api_key: str = Field(default='', repr=False)
+    speech_asr_timeout_seconds: float = Field(default=30, gt=0)
     # ----- RAG embedding（向量化）配置：与 chat 模型完全独立 -----
     # 默认使用硅基流动 Qwen3-VL Embedding，4096 维，与当前数据库向量列一致。
     # EMBEDDING_API_KEY 与聊天模型 MODEL_API_KEY 独立配置；文档内容会发送至该服务。
@@ -102,8 +105,9 @@ class Settings(BaseSettings):
     @model_validator(mode='after')
     def privacy_boundary(self):
         for name, url in (('MODEL_BASE_URL', self.model_base_url),
-                          ('VISION_MODEL_BASE_URL', self.vision_model_base_url)):
-            if name == 'VISION_MODEL_BASE_URL' and not url:
+                          ('VISION_MODEL_BASE_URL', self.vision_model_base_url),
+                          ('SPEECH_ASR_BASE_URL', self.speech_asr_base_url)):
+            if name != 'MODEL_BASE_URL' and not url:
                 continue
             endpoint = urlparse(url)
             if endpoint.scheme not in {'http', 'https'} or not endpoint.hostname:
@@ -112,6 +116,8 @@ class Settings(BaseSettings):
                 raise ValueError('使用云端模型需显式设置 ALLOW_CLOUD_MODEL=true')
         if self.vision_model_base_url and not self.vision_model_api_key:
             raise ValueError('设置 VISION_MODEL_BASE_URL 时需同时设置 VISION_MODEL_API_KEY')
+        if self.speech_asr_base_url and not self.speech_asr_api_key:
+            raise ValueError('设置 SPEECH_ASR_BASE_URL 时需同时设置 SPEECH_ASR_API_KEY')
         return self
 
 

@@ -2,6 +2,7 @@
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from "vue"
 import { marked } from "marked"
 import DOMPurify from "dompurify"
+import { useVoiceInput } from "../composables/useVoiceInput"
 import { useSessionStore, type ChatTurn } from "../stores/session"
 
 const store = useSessionStore()
@@ -11,8 +12,19 @@ const attachments = ref<{ file: File; preview: string }[]>([])
 const attachmentError = ref("")
 const dragging = ref(false)
 const uploading = ref(false)
-const canSend = computed(() => !uploading.value
+const voiceNotice = ref("")
+const { phase: voicePhase, seconds: voiceSeconds, error: voiceError,
+  start: startVoice, stop: stopVoice, cancel: cancelVoice } = useVoiceInput((text) => {
+  const existing = message.value
+  const combined = existing.trimEnd() ? `${existing.trimEnd()}\n${text}` : text
+  message.value = combined.slice(0, 4000)
+  voiceNotice.value = combined.length > 4000 ? "输入框已达到 4000 字上限" : ""
+})
+const voiceBusy = computed(() => voicePhase.value !== "idle")
+const canStartVoice = computed(() => !uploading.value && !store.hasApproval)
+const canSend = computed(() => !uploading.value && !voiceBusy.value
   && (attachments.value.length ? !store.busy : !!message.value.trim()))
+let holdingVoiceKey = false
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"])
 const MIB = 1024 * 1024
 
@@ -78,9 +90,52 @@ function onDrop(event: DragEvent) {
 }
 
 watch(() => store.sessionId, () => {
+  holdingVoiceKey = false
+  cancelVoice()
+  voiceNotice.value = ""
   message.value = ""
   clearImages()
 })
+
+function toggleVoice() {
+  if (voicePhase.value === "idle" && canStartVoice.value) {
+    voiceNotice.value = ""
+    void startVoice()
+  } else if (voicePhase.value === "starting" || voicePhase.value === "recording") {
+    holdingVoiceKey = false
+    void stopVoice()
+  }
+}
+
+function onVoiceKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing) return
+  if (event.key === "Escape" && voiceBusy.value) {
+    event.preventDefault()
+    holdingVoiceKey = false
+    cancelVoice()
+    return
+  }
+  if (event.code !== "KeyV" || !event.altKey || event.ctrlKey || event.shiftKey || event.metaKey) return
+  if (!canStartVoice.value) return
+  event.preventDefault()
+  if (event.repeat || voiceBusy.value) return
+  holdingVoiceKey = true
+  voiceNotice.value = ""
+  void startVoice()
+}
+
+function releaseVoiceKey(event?: KeyboardEvent) {
+  if (!holdingVoiceKey || (event && event.code !== "KeyV" && event.key !== "Alt")) return
+  holdingVoiceKey = false
+  void stopVoice()
+}
+
+function onVisibilityChange() {
+  if (document.hidden && (voicePhase.value === "starting" || voicePhase.value === "recording")) {
+    holdingVoiceKey = false
+    cancelVoice()
+  }
+}
 
 /** AI 回答用 Markdown 渲染（消毒防 XSS：AI 输出不可信） */
 function mdToHtml(text: string): string {
@@ -119,11 +174,23 @@ watch(() => store.busy, followStream)
 onMounted(() => {
   chatStream.value?.addEventListener("scroll", onScroll, { passive: true })
   scrollToBottom()
+  window.addEventListener("keydown", onVoiceKeydown)
+  window.addEventListener("keyup", releaseVoiceKey)
+  window.addEventListener("blur", onWindowBlur)
+  document.addEventListener("visibilitychange", onVisibilityChange)
 })
+
+function onWindowBlur() {
+  releaseVoiceKey()
+}
 
 onBeforeUnmount(() => {
   chatStream.value?.removeEventListener("scroll", onScroll)
   clearImages()
+  window.removeEventListener("keydown", onVoiceKeydown)
+  window.removeEventListener("keyup", releaseVoiceKey)
+  window.removeEventListener("blur", onWindowBlur)
+  document.removeEventListener("visibilitychange", onVisibilityChange)
 })
 
 /** 审批恢复（resume）后 answer 更新不会经过 send()，需响应式监听：
@@ -220,6 +287,7 @@ function turns(): ChatTurn[] {
         @keydown="onKeydown"
       ></textarea>
       <p v-if="attachmentError" class="attachment-error" role="alert">{{ attachmentError }}</p>
+      <p v-if="voiceError || voiceNotice" class="attachment-error" role="alert">{{ voiceError || voiceNotice }}</p>
       <div class="composer-foot">
         <div class="composer-tools">
           <button class="btn attachment-button" type="button" title="添加图片" aria-label="添加图片"
@@ -231,9 +299,34 @@ function turns(): ChatTurn[] {
           </button>
           <span class="muted">Enter 发送 · Shift+Enter 换行</span>
         </div>
-        <button class="btn btn-primary" type="submit" :disabled="!canSend">
-          {{ store.busy ? (store.queuedCount > 0 ? "排队中…" : "发送（排队）") : "发送" }}
-        </button>
+        <div class="composer-actions">
+          <span v-if="voiceBusy" class="muted voice-status" role="status">
+            {{ voicePhase === "starting" ? "等待麦克风…" : voicePhase === "transcribing"
+              ? "正在转写…" : `录音中 · ${voiceSeconds} 秒` }}
+          </span>
+          <button v-if="voiceBusy" class="btn" type="button" @click="holdingVoiceKey = false; cancelVoice()">取消</button>
+          <button type="button" class="btn voice-button"
+            :class="{ 'voice-recording': voicePhase === 'recording' }"
+            :title="voicePhase === 'recording' ? '停止录音并转写' : '点击录音，或按住 Alt + V'"
+            :aria-label="voicePhase === 'recording' ? '停止录音并转写' : '语音输入'"
+            :aria-pressed="voicePhase === 'recording'" aria-keyshortcuts="Alt+V"
+            :disabled="(!canStartVoice && !voiceBusy) || voicePhase === 'transcribing'"
+            @click="toggleVoice">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+              stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <template v-if="voicePhase === 'recording'">
+                <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none" />
+              </template>
+              <template v-else>
+                <rect x="9" y="3" width="6" height="12" rx="3" />
+                <path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
+              </template>
+            </svg>
+          </button>
+          <button class="btn btn-primary" type="submit" :disabled="!canSend">
+            {{ store.busy ? (store.queuedCount > 0 ? "排队中…" : "发送（排队）") : "发送" }}
+          </button>
+        </div>
       </div>
     </form>
   </section>
@@ -424,6 +517,10 @@ function turns(): ChatTurn[] {
 
 .composer.dragging .textarea { outline: 2px solid var(--text-2); outline-offset: 2px; }
 .composer-tools { display: flex; align-items: center; gap: 8px; }
+.composer-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.voice-button { display: inline-grid; place-items: center; padding: 6px 8px; }
+.voice-recording { color: #991b1b; background: var(--danger-weak); }
+.voice-status { white-space: nowrap; }
 .attachment-button { display: inline-grid; place-items: center; padding: 6px 8px; }
 .attachment-list, .sent-attachments { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
 .attachment { position: relative; width: 68px; height: 54px; }

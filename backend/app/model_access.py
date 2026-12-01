@@ -1,8 +1,11 @@
-"""OpenAI-compatible model clients for the conversational application."""
+"""Model clients for the conversational application."""
+
+from urllib.parse import urlparse
 
 from langchain_openai import ChatOpenAI
 
 from app.config import Settings
+from app.services.speech import SpeechClient
 
 
 class ModelClients:
@@ -29,3 +32,10 @@ class ModelClients:
             max_tokens=max(settings.model_output_tokens, 4096),
             max_retries=0,
         )
+        self.speech: SpeechClient | None = None
+        if settings.speech_asr_base_url or urlparse(settings.model_base_url).hostname == 'api.deepseek.com':
+            self.speech = SpeechClient(
+                settings.speech_asr_base_url or settings.model_base_url,
+                settings.speech_asr_api_key or settings.model_api_key,
+                settings.speech_asr_timeout_seconds,
+            )

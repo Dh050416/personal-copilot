@@ -177,6 +177,20 @@ export async function authedFetch(url: string, init: RequestInit = {}): Promise<
   return response
 }
 
+export async function transcribeAudio(recording: Blob, signal: AbortSignal): Promise<string> {
+  const response = await authedFetch(API_BASE + "/api/speech/transcribe", {
+    method: "POST", body: recording, signal,
+  })
+  const result = await response.json().catch(() => null)
+  if (!response.ok) {
+    const message = typeof result?.detail === "string" ? result.detail : `语音转写失败（HTTP ${response.status}）`
+    const requestId = result?.request_id
+    throw new Error(requestId && response.status >= 500 ? `${message}（请求编号 ${requestId}）` : message)
+  }
+  if (typeof result?.text !== "string" || !result.text.trim()) throw new Error("未识别到语音，请重试")
+  return result.text.trim()
+}
+
 /** 发送一条用户消息，逐事件回调；sessionId 用于多轮上下文衔接（缺省=新会话）。
  * 返回 { queued }：true 表示当前会话有执行流在跑，消息已进入后端追加队列
  * （检查点注入，将在当前任务的下一轮生效）；false 表示正常流式返回。 */

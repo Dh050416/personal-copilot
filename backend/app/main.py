@@ -30,6 +30,7 @@ from app.api.knowledge import router as knowledge_router
 from app.api.memory import router as memory_router
 from app.api.personal import router as personal_router
 from app.api.reports import router as reports_router
+from app.api.speech import router as speech_router
 from app.auth import AuthMiddleware, load_or_create_secret
 from app.config import Settings
 from app.data.db import Database
@@ -113,6 +114,7 @@ async def lifespan(app: FastAPI):
     app.state.graph = graph
     app.state.personal_review_model = models.review
     app.state.vision_model = models.vision
+    app.state.speech_client = models.speech
     app.state.tool_cache = tool_cache
     app.state.embedding_client = embedding_client
     # 对话摘要（递进摘要/滑动窗口）：在续轮历史裁剪时增量合并被挤出的消息
@@ -165,6 +167,7 @@ app.include_router(memory_router)
 app.include_router(reports_router)
 app.include_router(personal_router)
 app.include_router(knowledge_router)
+app.include_router(speech_router)
 
 
 @app.get('/health')
