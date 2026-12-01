@@ -184,9 +184,26 @@ export async function postMessage(
   text: string,
   sessionId: string | undefined,
   onEvent: (event: AgentEvent) => void,
+  images: File[] = [],
+  onAccepted?: () => void,
 ): Promise<{ queued: boolean }> {
-  const response = await postJson("/api/chat", { message: text, session_id: sessionId })
-  if (!response.ok) throw new Error(`请求失败（HTTP ${response.status}）`)
+  let response: Response
+  if (images.length) {
+    const body = new FormData()
+    body.append("message", text)
+    if (sessionId) body.append("session_id", sessionId)
+    for (const image of images) body.append("images", image)
+    response = await authedFetch(API_BASE + "/api/chat/images", { method: "POST", body })
+  } else {
+    response = await postJson("/api/chat", { message: text, session_id: sessionId })
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    const message = typeof data?.detail === "string" ? data.detail : `请求失败（HTTP ${response.status}）`
+    const id = data?.request_id
+    throw new Error(id && response.status >= 500 ? `${message}（请求编号 ${id}）` : message)
+  }
+  onAccepted?.()
   const contentType = response.headers.get("content-type") || ""
   if (contentType.includes("application/json")) {
     // 会话忙：后端返回 {queued:true}，消息排队等待注入（非 SSE）

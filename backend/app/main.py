@@ -8,7 +8,6 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from langchain_openai import ChatOpenAI
 
 # Windows 下 psycopg（checkpoint-postgres 的驱动）异步模式不支持 ProactorEventLoop，
 # 必须用 SelectorEventLoop。这里在导入期切 policy，覆盖脚本/测试等非 uvicorn 入口；
@@ -37,6 +36,7 @@ from app.data.db import Database
 from app.data.models import AgentMemory
 from app.logging_config import setup_logging
 from app.middleware import REQUEST_ID_HEADER, RequestIdMiddleware, get_request_id
+from app.model_access import ModelClients
 from app.observability import flush as langfuse_flush
 from app.observability import init_langfuse
 from app.tools import CACHEABLE_TOOLS, OUTPUT_SCHEMAS, WRITE_TOOLS, build_tools
@@ -51,6 +51,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     setup_logging()  # 覆盖 uvicorn 的默认纯文本日志配置
     settings = Settings()
+    models = ModelClients(settings)
     init_langfuse(settings)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     db = Database(settings.database_url)
@@ -60,15 +61,6 @@ async def lifespan(app: FastAPI):
     checkpoint_cm = AsyncPostgresSaver.from_conn_string(settings.checkpoint_url)
     checkpointer = await checkpoint_cm.__aenter__()
     await checkpointer.setup()
-    model = ChatOpenAI(
-        api_key=settings.model_api_key,
-        base_url=settings.model_base_url,
-        model=settings.model_name,
-        temperature=0,
-        max_tokens=settings.model_output_tokens,
-        timeout=settings.model_timeout_seconds,
-        max_retries=2,
-    )
 
     async def load_memory_text(user_id: int) -> str | None:
         """长期记忆全量加载（agent_memory 表 → 注入文本），按 user_id 隔离。
@@ -99,7 +91,7 @@ async def lifespan(app: FastAPI):
         base_url=settings.embedding_base_url, api_key=settings.embedding_api_key,
         model=settings.embedding_model_name, batch_size=settings.embedding_batch_size,
         revision=settings.embedding_revision)
-    graph = make_graph(model, build_tools(db, embedding_client), WRITE_TOOLS, checkpointer,
+    graph = make_graph(models.agent, build_tools(db, embedding_client), WRITE_TOOLS, checkpointer,
                        memory_loader=load_memory_text,
                        tool_timeout=settings.tool_timeout_seconds,
                        model_retries=settings.model_retries,
@@ -110,7 +102,7 @@ async def lifespan(app: FastAPI):
                        context_max_lines=settings.context_max_lines,
                        tool_cache=tool_cache,
                        cacheable_tools=CACHEABLE_TOOLS,
-                       sensitive_terms=settings.sensitive_terms, intent_model=model,
+                       sensitive_terms=settings.sensitive_terms, intent_model=models.intent,
                        intent_timeout=min(settings.model_timeout_seconds, 15))
     app.state.settings = settings
     app.state.db = db
@@ -119,7 +111,8 @@ async def lifespan(app: FastAPI):
     app.state.auth_secret = auth_secret
     app.state.checkpointer = checkpointer
     app.state.graph = graph
-    app.state.personal_review_model = model
+    app.state.personal_review_model = models.review
+    app.state.vision_model = models.vision
     app.state.tool_cache = tool_cache
     app.state.embedding_client = embedding_client
     # 对话摘要（递进摘要/滑动窗口）：在续轮历史裁剪时增量合并被挤出的消息

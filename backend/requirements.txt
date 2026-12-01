@@ -26,8 +26,9 @@ langfuse>=3.0,<4
 # langfuse 的 LangChain/LangGraph 集成强依赖 langchain 主包（只装 langchain-core 会在
 # import langfuse.langchain 时直接 ModuleNotFoundError）
 langchain>=1.0,<2
-# ChatOpenAI 等 LangChain 官方 OpenAI 集成（main.py 直接 import）
+# ChatOpenAI 等 LangChain 官方 OpenAI 集成
 langchain-openai>=0.3,<2
+Pillow>=12,<14
 # web_search 工具用 httpx 调 Bing RSS（运行时依赖，不是开发依赖）
 httpx>=0.27,<1
 # Windows 无系统 tzdata，ZoneInfo('Asia/Shanghai') 依赖此包（graph.py 注入当前日期用）

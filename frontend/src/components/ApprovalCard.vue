@@ -8,6 +8,7 @@ const showRaw = ref(false)
 /** 常见工具参数的中文字段名；未命中的回退到原始 key，避免裸 JSON 直接甩给用户 */
 const FIELD_LABELS: Record<string, string> = {
   title: "标题",
+  text: "图片解析内容",
   name: "名称",
   content: "内容",
   note: "备注",
@@ -68,6 +69,7 @@ const TOOL_LABELS: Record<string, string> = {
   update_personal_task: "更新个人任务",
   record_goal_progress: "记录目标进度",
   save_personal_review: "保存复盘",
+  save_image_to_knowledge: "将图片内容存入知识库",
 }
 
 interface ParamRow {

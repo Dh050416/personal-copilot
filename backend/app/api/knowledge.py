@@ -2,6 +2,7 @@
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from sqlalchemy import select
 
+from app.api.knowledge_uploads import router as uploads_router
 from app.data.models import KnowledgeDocument
 from app.schemas import (
     IngestResponse,
@@ -14,10 +15,10 @@ from app.services.knowledge.ingest import (
     compute_content_hash,
     create_pending_document,
     delete_document,
+    save_text_document,
 )
 
 router = APIRouter(prefix='/api/knowledge', tags=['knowledge'])
-from app.api.knowledge_uploads import router as uploads_router
 router.include_router(uploads_router)
 
 # 单文件大小上限（防止超大文件拖垮摄入与向量化）
@@ -60,20 +61,7 @@ async def upload_document(file: UploadFile, request: Request,
 @router.post('/documents/text', response_model=IngestResponse, status_code=202)
 async def ingest_text(payload: IngestTextRequest, request: Request):
     """粘贴文本摄入：直接贴一段文字入库（无需文件）。"""
-    file_bytes = payload.text.encode('utf-8')
-    if len(file_bytes) > MAX_FILE_BYTES:
-        raise HTTPException(413, '文本超过大小上限')
-    content_hash = compute_content_hash(file_bytes)
-    try:
-        doc = await create_pending_document(
-            request.app.state.db, request.state.user_id, payload.title, 'paste',
-            content_hash, filename=None, file_size=len(file_bytes), source_bytes=file_bytes)
-    except DuplicateDocumentError as exc:
-        async with request.app.state.db.sessions() as session:
-            existing = await session.get(KnowledgeDocument, exc.existing_id)
-            return IngestResponse(doc_id=existing.id, status=existing.status, existing=True)
-    # 粘贴文本统一走 txt 解析器
-    return IngestResponse(doc_id=doc.id, status='pending')
+    return await save_text_document(request.app.state.db, request.state.user_id, payload)
 
 
 @router.post('/documents/{doc_id}/retry', response_model=IngestResponse, status_code=202)

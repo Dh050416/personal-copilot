@@ -1,11 +1,86 @@
 <script setup lang="ts">
-import { ref, watch, nextTick, onMounted, onBeforeUnmount } from "vue"
+import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from "vue"
 import { marked } from "marked"
 import DOMPurify from "dompurify"
 import { useSessionStore, type ChatTurn } from "../stores/session"
 
 const store = useSessionStore()
 const message = ref("")
+const fileInput = ref<HTMLInputElement | null>(null)
+const attachments = ref<{ file: File; preview: string }[]>([])
+const attachmentError = ref("")
+const dragging = ref(false)
+const uploading = ref(false)
+const canSend = computed(() => !uploading.value
+  && (attachments.value.length ? !store.busy : !!message.value.trim()))
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"])
+const MIB = 1024 * 1024
+
+function addImages(files: FileList | File[]) {
+  if (uploading.value) return
+  attachmentError.value = ""
+  let total = attachments.value.reduce((size, item) => size + item.file.size, 0)
+  for (const file of files) {
+    if (!IMAGE_TYPES.has(file.type) && (file.type || !/\.(png|jpe?g|webp)$/i.test(file.name))) {
+      attachmentError.value = "请选择 PNG、JPEG 或 WebP 图片。"
+      continue
+    }
+    if (!file.size || file.size > 8 * MIB || total + file.size > 16 * MIB) {
+      attachmentError.value = "单张图片限 8 MB，每条消息的图片合计限 16 MB。"
+      continue
+    }
+    if (attachments.value.length >= 3) {
+      attachmentError.value = "每条消息最多添加 3 张图片。"
+      break
+    }
+    total += file.size
+    attachments.value.push({ file, preview: URL.createObjectURL(file) })
+  }
+}
+
+function selectImages(event: Event) {
+  const input = event.target as HTMLInputElement
+  if (input.files) addImages(input.files)
+  input.value = ""
+}
+
+function removeImage(index: number) {
+  const [item] = attachments.value.splice(index, 1)
+  if (item) URL.revokeObjectURL(item.preview)
+  attachmentError.value = ""
+}
+
+function clearImages() {
+  for (const item of attachments.value) URL.revokeObjectURL(item.preview)
+  attachments.value = []
+  attachmentError.value = ""
+  dragging.value = false
+}
+
+function onDragOver(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes("Files")) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = uploading.value ? "none" : "copy"
+  dragging.value = !uploading.value
+}
+
+function onDragLeave(event: DragEvent) {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) {
+    dragging.value = false
+  }
+}
+
+function onDrop(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes("Files")) return
+  event.preventDefault()
+  dragging.value = false
+  addImages(event.dataTransfer.files)
+}
+
+watch(() => store.sessionId, () => {
+  message.value = ""
+  clearImages()
+})
 
 /** AI 回答用 Markdown 渲染（消毒防 XSS：AI 输出不可信） */
 function mdToHtml(text: string): string {
@@ -48,6 +123,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   chatStream.value?.removeEventListener("scroll", onScroll)
+  clearImages()
 })
 
 /** 审批恢复（resume）后 answer 更新不会经过 send()，需响应式监听：
@@ -60,15 +136,31 @@ watch(
 )
 
 async function send(): Promise<void> {
+  if (!canSend.value) return
   const text = message.value.trim()
-  if (!text) return
+  const files = attachments.value.map(item => item.file)
+  if (files.length) {
+    uploading.value = true
+    const session = store.sessionId
+    try {
+      await store.sendMessage(text, files, () => {
+        if (session !== store.sessionId) return
+        store.pushTurn("user", text, files.map(file => file.name))
+        clearImages()
+        if (message.value.trim() === text) message.value = ""
+      })
+    } finally {
+      uploading.value = false
+    }
+    return
+  }
   message.value = ""
   store.pushTurn("user", text)
   await store.sendMessage(text)
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === "Enter" && !event.shiftKey) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
     void send()
   }
@@ -94,7 +186,12 @@ function turns(): ChatTurn[] {
         :class="turn.role === 'user' ? 'bubble-user' : 'bubble-assistant'"
       >
         <div v-if="turn.role === 'assistant'" class="markdown" v-html="mdToHtml(turn.text)"></div>
-        <template v-else>{{ turn.text }}</template>
+        <template v-else>
+          <ul v-if="turn.images?.length" class="sent-attachments" aria-label="图片附件">
+            <li v-for="(name, position) in turn.images" :key="position" :title="name">{{ name }}</li>
+          </ul>
+          {{ turn.text }}
+        </template>
       </div>
       <div v-if="store.busy" class="bubble bubble-assistant">
         <div v-if="store.streamText" class="markdown" v-html="mdToHtml(store.streamText)"></div>
@@ -104,16 +201,37 @@ function turns(): ChatTurn[] {
       </div>
     </div>
 
-    <form class="composer" @submit.prevent="send">
+    <form class="composer" :class="{ dragging }" @submit.prevent="send"
+      @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
+      <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/webp"
+        multiple hidden @change="selectImages">
+      <ul v-if="attachments.length" class="attachment-list" aria-label="待发送图片">
+        <li v-for="(item, index) in attachments" :key="item.preview" class="attachment">
+          <img :src="item.preview" :alt="item.file.name">
+          <button class="attachment-remove" type="button" :disabled="uploading"
+            :aria-label="'移除 ' + item.file.name" @click="removeImage(index)">×</button>
+        </li>
+      </ul>
       <textarea
         class="textarea"
         v-model="message"
+        maxlength="4000"
         placeholder="💬 和管家聊聊…（执行中也能发，将排队追加）"
         @keydown="onKeydown"
       ></textarea>
+      <p v-if="attachmentError" class="attachment-error" role="alert">{{ attachmentError }}</p>
       <div class="composer-foot">
-        <span class="muted">Enter 发送 · Shift+Enter 换行</span>
-        <button class="btn btn-primary" type="submit" :disabled="!message.trim()">
+        <div class="composer-tools">
+          <button class="btn attachment-button" type="button" title="添加图片" aria-label="添加图片"
+            :disabled="uploading" @click="fileInput?.click()">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="17" height="17"
+              fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <path d="M20 10.2 11.3 19a4.5 4.5 0 0 1-6.4-6.4l8.3-8.3a3 3 0 0 1 4.2 4.2l-8.3 8.3a1.5 1.5 0 0 1-2.1-2.1l7.5-7.5" />
+            </svg>
+          </button>
+          <span class="muted">Enter 发送 · Shift+Enter 换行</span>
+        </div>
+        <button class="btn btn-primary" type="submit" :disabled="!canSend">
           {{ store.busy ? (store.queuedCount > 0 ? "排队中…" : "发送（排队）") : "发送" }}
         </button>
       </div>
@@ -303,5 +421,18 @@ function turns(): ChatTurn[] {
   align-items: center;
   justify-content: space-between;
 }
+
+.composer.dragging .textarea { outline: 2px solid var(--text-2); outline-offset: 2px; }
+.composer-tools { display: flex; align-items: center; gap: 8px; }
+.attachment-button { display: inline-grid; place-items: center; padding: 6px 8px; }
+.attachment-list, .sent-attachments { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.attachment { position: relative; width: 68px; height: 54px; }
+.attachment img { width: 100%; height: 100%; object-fit: contain; border: 1px solid var(--border); border-radius: 6px; }
+.attachment-remove {
+  position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%;
+  cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--text-1);
+}
+.sent-attachments li { max-width: min(240px, 54vw); overflow-wrap: anywhere; font-size: 0.86em; text-decoration: underline; }
+.attachment-error { color: #991b1b; font-size: 13px; margin: 0; }
 </style>
 

@@ -10,12 +10,19 @@ from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
+from openai import APITimeoutError, OpenAIError
+from pydantic import Field, ValidationError
+from python_multipart.exceptions import MultipartParseError
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 
+from app.agent.chat_input import input_message, latest_image_message, pack_input
 from app.agent.graph import initial_input
 from app.logging_config import REQUEST_ID
 from app.middleware import get_request_id
 from app.observability import langfuse_callbacks
 from app.schemas import ChatRequest, ResumeRequest
+from app.services import chat_images
 from app.services.summary import is_summarizable
 from app.tools.context import _USER_ID
 
@@ -41,11 +48,11 @@ async def _shared_stream(request, thread_id, lease, graph_input, seen_start):
     return await coordinated_response(response, lease)
 
 
-async def _shared_chat(payload, request):
+async def _shared_chat(session_id, message, request):
     coordinator = request.app.state.coordinator
-    thread_id = f'u{request.state.user_id}:{payload.session_id or uuid4().hex}'
+    thread_id = f'u{request.state.user_id}:{session_id or uuid4().hex}'
     # Persist before trying the lock: busy requests and process crashes cannot lose accepted input.
-    await coordinator.enqueue(thread_id, payload.message)
+    await coordinator.enqueue(thread_id, message)
     lease = await coordinator.acquire(thread_id)
     if lease is None:
         return {'queued': True, 'message': '已保存，将在当前任务的下一个检查点追加。'}
@@ -71,7 +78,7 @@ async def _shared_chat(payload, request):
             else:
                 history = initial_input(thread_id, pending[0][1])['messages'][:-1]
             graph_input = {
-                'messages': [*history, *(HumanMessage(content=content) for _, content in pending)],
+                'messages': [*history, *(input_message(content) for _, content in pending)],
                 'applied_input_ids': [*applied, *(mid for mid, _ in pending)],
                 'tool_calls_done': 0,
             }
@@ -233,6 +240,7 @@ def _trim_history(messages):
     # 截断：保留 System + 最近 N 条；首条 Human（初始任务目标）永不截断——
     # 任务型对话的目标一旦被截掉，模型后续会忘记最初目的（多步任务漂移）
     if len(clean) > MAX_HISTORY_MESSAGES:
+        attached = latest_image_message(clean)
         first_human = next((m for m in clean if isinstance(m, HumanMessage)), None)
         if isinstance(clean[0], SystemMessage):
             tail = clean[-(MAX_HISTORY_MESSAGES - 1):]
@@ -241,6 +249,11 @@ def _trim_history(messages):
             clean = [clean[0], *tail]
         else:
             clean = clean[-MAX_HISTORY_MESSAGES:]
+        if attached is not None and not any(m is attached for m in clean):
+            insert_at = 0
+            if isinstance(clean[0], SystemMessage):
+                insert_at = 2 if clean[1] is first_human else 1
+            clean.insert(insert_at, attached)
     # 工具调用配对修复（截断与历史残缺都可能产生孤立/未配对消息）
     return _repair_pairs(clean)
 
@@ -278,14 +291,12 @@ async def _trim_history_with_summary(messages, thread_id, user_id, summary_manag
 
     # 计算正文超出窗口的部分
     if len(body) > window_size:
-        # 被挤出的正文（不含首条 Human）
         keep_from = len(body) - window_size
-        # 首条 Human 若在挤出区间，把它单独保护起来
+        attached = latest_image_message(body)
         evicted = body[:keep_from]
-        kept = body[keep_from:]
-        if first_human is not None and first_human in evicted:
-            evicted = [m for m in evicted if m is not first_human]
-            kept = [first_human, *kept]
+        protected = [m for m in evicted if m is first_human or m is attached]
+        kept = [*protected, *body[keep_from:]]
+        evicted = [m for m in evicted if m is not first_human and m is not attached]
         # 从被挤出的消息里挑出可摘要的文本消息
         summarizable = [str(m.content) for m in evicted if is_summarizable(m)]
         # 增量合并摘要（只在有可摘要消息时调用）
@@ -544,23 +555,94 @@ def stream_graph(graph, graph_input, run_id, checkpointer, seen_start=0, max_ste
 
 @router.post('/chat')
 async def chat(payload: ChatRequest, request: Request):
+    return await _submit_chat(payload.session_id, pack_input(payload.message), request)
+
+
+class ImageChatFields(ChatRequest):
+    message: str = Field(default='', max_length=4000)
+
+
+class ImageBodyTooLarge(MultiPartException):
+    pass
+
+
+@router.post('/chat/images')
+async def chat_with_images(request: Request):
+    if request.headers.get('content-type', '').split(';', 1)[0].lower() != 'multipart/form-data':
+        raise HTTPException(415, '图片消息必须使用 multipart/form-data')
+
+    async def bounded_stream():
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > chat_images.MAX_TOTAL_IMAGE_BYTES + 32768:
+                raise ImageBodyTooLarge('所有图片合计不能超过 16 MB')
+            yield chunk
+
+    parser = MultiPartParser(request.headers, bounded_stream(), max_files=chat_images.MAX_IMAGES,
+                             max_fields=2, max_part_size=16384)
+    try:
+        async with asyncio.timeout(30):
+            form = await parser.parse()
+    except ImageBodyTooLarge as exc:
+        raise HTTPException(413, exc.message) from None
+    except (MultiPartException, MultipartParseError):
+        raise HTTPException(422, '无效的图片消息，一次最多发送 3 张图片') from None
+    except TimeoutError:
+        raise HTTPException(408, '图片上传超时，请重试') from None
+
+    image_urls = []
+    try:
+        try:
+            fields = ImageChatFields.model_validate({key: value for key, value in form.items() if key != 'images'})
+        except ValidationError:
+            raise HTTPException(422, '消息文字或会话编号无效') from None
+        files = form.getlist('images')
+        if not files or any(not isinstance(file, UploadFile) for file in files):
+            raise HTTPException(422, '请至少选择一张图片')
+        if sum(file.size or 0 for file in files) > chat_images.MAX_TOTAL_IMAGE_BYTES:
+            raise HTTPException(413, '所有图片合计不能超过 16 MB')
+        for file in files:
+            data = await file.read(chat_images.MAX_IMAGE_BYTES + 1)
+            if len(data) > chat_images.MAX_IMAGE_BYTES:
+                raise HTTPException(413, '单张图片不能超过 8 MB')
+            try:
+                image_urls.append(await asyncio.to_thread(chat_images.image_data_url, data))
+            except ValueError as exc:
+                raise HTTPException(415, str(exc)) from None
+    finally:
+        await form.close()
+
+    try:
+        async with asyncio.timeout(request.app.state.settings.vision_model_timeout_seconds):
+            evidence = await chat_images.read_images(request.app.state.vision_model, fields.message, image_urls)
+    except (TimeoutError, APITimeoutError):
+        logger.warning('chat.image_read_timeout')
+        raise HTTPException(504, '图片解析超时，请重试') from None
+    except (OpenAIError, ValueError, TypeError) as exc:
+        logger.warning('chat.image_read_failed', extra={'error_type': type(exc).__name__})
+        raise HTTPException(502, '图片解析失败，请重试或检查视觉模型配置') from None
+    return await _submit_chat(fields.session_id, pack_input(fields.message, evidence), request)
+
+
+async def _submit_chat(session_id, message, request):
     """多轮会话：同一 session_id 复用 thread，消息追加进 checkpoint 历史实现上下文衔接；
     首轮注入 System+Human，续轮只追加 Human。
     执行中追加（检查点注入）：thread 正忙时新消息进入 pending 队列，返回 {queued:true}；
     循环 runner 在下个输入检查点把它注入并继续，无需重跑已完成步骤。
     多用户隔离：thread_id 前缀 user_id，且工具层经 _USER_ID 上下文按用户过滤数据。"""
     if getattr(request.app.state, 'coordinator', None) is not None:
-        return await _shared_chat(payload, request)
+        return await _shared_chat(session_id, message, request)
     user_id = request.state.user_id
     rid = get_request_id(request)
     # 会话/线程按用户隔离：即使不同用户碰巧用同一 session_id，checkpoint 与运行时也互不串扰
-    raw_session = payload.session_id or uuid4().hex
+    raw_session = session_id or uuid4().hex
     thread_id = f'u{user_id}:{raw_session}'
     graph = request.app.state.graph
     rt = _thread_runtime(request.app.state, thread_id)
     if rt['active']:
         # 已有执行流在跑：入队，让当前 run 的 runner 在输入检查点消费（串行，不并发写 checkpoint）
-        rt['pending'].append(payload.message)
+        rt['pending'].append(message)
         return {'queued': True,
                 'message': '已加入队列，将在当前任务的下一个检查点追加。'}
     rt['active'] = True
@@ -581,15 +663,15 @@ async def chat(payload: ChatRequest, request: Request):
                                   'history_window_size', None)
             history = await _trim_history_with_summary(
                 snapshot.values['messages'], thread_id, user_id, summary_manager, window_size)
-            messages = [*history, HumanMessage(content=payload.message)]
+            messages = [*history, input_message(message)]
             seen_start = len(snapshot.values.get('events', []))
         else:
-            messages = initial_input(thread_id, payload.message)['messages']
+            messages = initial_input(thread_id, message)['messages']
         # 合并上一轮 END 竞态残留的排队输入（时序上晚于最后一个输入检查点到达的消息）
         leftovers = list(rt['pending'])
         rt['pending'].clear()
         for text in leftovers:
-            messages.append(HumanMessage(content=text))
+            messages.append(input_message(text))
         # 新一轮用户提问 = 新任务：必须把工具调用计数归零。
         # tool_calls_done 是 AgentState 的持久字段（写在 checkpoint 里，子图计数也会回写主图），
         # 不重置会让「每次 run 上限 N 次」的护栏退化成「每个会话终身 N 次」：

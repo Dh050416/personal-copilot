@@ -4,10 +4,12 @@ from langchain_core.tools import tool
 
 from app.errors import ToolError
 from app.schemas import (
+    IngestTextRequest,
     KnowledgeSearchItem,
     KnowledgeSearchResult,
     SearchKnowledgeArgs,
 )
+from app.services.knowledge.ingest import save_text_document
 from app.services.knowledge.retrieval import format_results_for_model, retrieve
 from app.tools.context import current_user_id
 
@@ -49,4 +51,15 @@ def build_knowledge_tools(db, embedding_client=None):
         )
         return summary, artifact
 
-    return [search_knowledge]
+    @tool('save_image_to_knowledge', args_schema=IngestTextRequest, response_format='content_and_artifact')
+    async def save_image_to_knowledge(**kwargs):
+        """保存经确认的图片 Markdown 资料，并提交后台索引。"""
+        args = IngestTextRequest.model_validate(kwargs)
+        result = await save_text_document(db, current_user_id(), args, markdown=True)
+        if result.status == 'failed':
+            return f'图片内容已在知识库中（文档 #{result.doc_id}），索引失败，可在知识库中重试。', result
+        if result.status == 'ready':
+            return f'图片内容已在知识库中，可以搜索和问答（文档 #{result.doc_id}）。', result
+        return f'图片内容已保存到知识库（文档 #{result.doc_id}），正在索引。', result
+
+    return [search_knowledge, save_image_to_knowledge]

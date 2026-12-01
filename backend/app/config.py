@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     model_base_url: str = 'http://127.0.0.1:11434/v1'
     model_name: str = 'qwen3:8b'
     allow_cloud_model: bool = False
+    intent_model_name: str = ''
+    review_model_name: str = ''
+    vision_model_name: str = ''
+    vision_model_base_url: str = ''
+    vision_model_api_key: str = Field(default='', repr=False)
+    vision_model_timeout_seconds: float = Field(default=45, gt=0)
     # ----- RAG embedding（向量化）配置：与 chat 模型完全独立 -----
     # 默认使用硅基流动 Qwen3-VL Embedding，4096 维，与当前数据库向量列一致。
     # EMBEDDING_API_KEY 与聊天模型 MODEL_API_KEY 独立配置；文档内容会发送至该服务。
@@ -95,12 +101,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode='after')
     def privacy_boundary(self):
-        if self.model_provider == 'openai_compatible':
-            endpoint = urlparse(self.model_base_url)
+        for name, url in (('MODEL_BASE_URL', self.model_base_url),
+                          ('VISION_MODEL_BASE_URL', self.vision_model_base_url)):
+            if name == 'VISION_MODEL_BASE_URL' and not url:
+                continue
+            endpoint = urlparse(url)
             if endpoint.scheme not in {'http', 'https'} or not endpoint.hostname:
-                raise ValueError('MODEL_BASE_URL 必须是 http(s) URL')
+                raise ValueError(f'{name} 必须是 http(s) URL')
             if endpoint.hostname not in {'127.0.0.1', 'localhost', '::1'} and not self.allow_cloud_model:
-                raise ValueError('云模型会收到对话和工具数据；需显式设置 ALLOW_CLOUD_MODEL=true')
+                raise ValueError('使用云端模型需显式设置 ALLOW_CLOUD_MODEL=true')
+        if self.vision_model_base_url and not self.vision_model_api_key:
+            raise ValueError('设置 VISION_MODEL_BASE_URL 时需同时设置 VISION_MODEL_API_KEY')
         return self
 
 

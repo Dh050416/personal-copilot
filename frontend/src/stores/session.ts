@@ -25,6 +25,7 @@ export interface ApprovalState {
 export interface ChatTurn {
   role: "user" | "assistant"
   text: string
+  images?: string[]
 }
 
 export interface SavedSession {
@@ -215,19 +216,22 @@ export const useSessionStore = defineStore("session", () => {
   }
 
   /** 发送新消息：清空上轮结果，逐事件进入状态 */
-  async function run(text: string): Promise<void> {
+  async function run(text: string, images: File[] = [], onAccepted?: () => void): Promise<void> {
+    const origin = sessionId.value
     busy.value = true
     answer.value = ""
     streamText.value = ""
-    progressText.value = ""
+    progressText.value = images.length ? "正在解析图片…" : ""
     events.value = []
     approval.value = null
     renderSlots.value = {}
     lastResult.value = null
     try {
-      await api.postMessage(text, sessionId.value, pushEvent)
+      await api.postMessage(text, origin, (event) => {
+        if (sessionId.value === origin) pushEvent(event)
+      }, images, onAccepted)
     } catch (error) {
-      answer.value = `请求失败：${String(error)}`
+      if (sessionId.value === origin) answer.value = error instanceof Error ? error.message : String(error)
     } finally {
       busy.value = false
       queuedCount.value = 0
@@ -236,31 +240,32 @@ export const useSessionStore = defineStore("session", () => {
 
   /** 统一发送入口（检查点注入）：busy 时新消息不再被禁用，而是发送给后端排队，
    * 由当前执行流的 runner 在下一输入检查点注入并继续；排队消息的回复走当前 SSE 流回来。 */
-  async function sendMessage(text: string): Promise<void> {
+  async function sendMessage(text: string, images: File[] = [], onAccepted?: () => void): Promise<void> {
     if (busy.value) {
       try {
-        const res = await api.postMessage(text, sessionId.value, () => {})
+        const res = await api.postMessage(text, sessionId.value, () => {}, images, onAccepted)
         if (res.queued) queuedCount.value += 1
       } catch {
         /* 排队失败静默：当前流仍在跑，用户可稍后再试 */
       }
       return
     }
-    await run(text)
+    await run(text, images, onAccepted)
   }
 
   /** 追加一条对话轮次；assistant 与末条同文本视为重复，跳过 */
-  function pushTurn(role: ChatTurn["role"], text: string): void {
+  function pushTurn(role: ChatTurn["role"], text: string, images: string[] = []): void {
     const clean = String(text ?? "").trim()
-    if (!clean) return
+    if (!clean && !images.length) return
     const last = chatTurns.value[chatTurns.value.length - 1]
-    if (last && last.role === role && last.text === clean) return
-    chatTurns.value.push({ role, text: clean })
+    if (last && last.role === role && last.text === clean && !images.length && !last.images?.length) return
+    chatTurns.value.push({ role, text: clean, ...(images.length ? { images } : {}) })
     // 会话标题：取第一条用户消息
     const cur = sessions.value.find((s) => s.id === sessionId.value)
     if (cur) {
       if (cur.title === "新会话" && role === "user") {
-        cur.title = clean.length > 18 ? `${clean.slice(0, 18)}…` : clean
+        const title = clean || images[0]
+        cur.title = title.length > 18 ? `${title.slice(0, 18)}…` : title
       }
       cur.turns = chatTurns.value
       cur.updatedAt = Date.now()

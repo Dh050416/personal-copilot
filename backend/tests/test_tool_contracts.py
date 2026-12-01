@@ -52,7 +52,7 @@ def test_write_tool_governance_markers():
     assert WRITE_TOOLS == frozenset(
         {'add_bill', 'create_tracking_card', 'complete_tracking_card', 'create_cards_from_query',
          'create_event', 'complete_event', 'update_event', 'create_personal_task', 'update_personal_task',
-         'record_goal_progress', 'save_personal_review'})
+         'record_goal_progress', 'save_personal_review', 'save_image_to_knowledge'})
     assert TOOL_PERMISSIONS == {
         'add_bill': ('billing:bill:create',),
         'create_tracking_card': ('billing:card:create',),
@@ -65,6 +65,7 @@ def test_write_tool_governance_markers():
         'update_personal_task': ('personal:task:update',),
         'record_goal_progress': ('personal:goal:progress',),
         'save_personal_review': ('personal:review:save',),
+        'save_image_to_knowledge': ('knowledge:document:create',),
     }
 
 

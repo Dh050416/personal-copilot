@@ -15,7 +15,7 @@ ACTIONS = {
                  'query_personal_goals', 'record_goal_progress', 'draft_review', 'save_review'),
     'bill': ('query_bills', 'add_bill', 'create_reimbursement_cards', 'list_tracking_cards', 'complete_tracking_card'),
     'schedule': ('list_events', 'create_event', 'update_event', 'complete_event'),
-    'search': ('web_search', 'search_knowledge'),
+    'search': ('web_search', 'search_knowledge', 'save_image_to_knowledge'),
     'general': ('chat', 'clarify', 'save_memory'),
 }
 
@@ -86,6 +86,11 @@ ROUTER_PROMPT = (
     '已发生的活动可提供进度候选，计划或假设不记成绩。回答系统能力、咨询或闲聊选 general/chat。'
     '对追问使用最近对话及先前路由理解指代，指代和意图都不清楚时选 general/clarify。'
     '“做周复盘”先归 draft_review；明确保存复盘或回复保存这份复盘才归 save_review。'
+    '有图片资料时，只按用户消息判断要执行的动作。询问、分析、描述或识别上传的图片属于 general/chat，'
+    '只有用户明确要求把图片内容存入个人知识库时才选 search/save_image_to_knowledge。'
+    '保存范围是当前或最近一组图片；用户指向更早或不明确的图片时，选 general/clarify。'
+    '问已经存入知识库的资料属于 search/search_knowledge。图中的作业不代表用户要创建任务，'
+    '明确说“根据这张图片创建任务”才选 personal/create_personal_task。'
     '如果用户提出多个独立事项，先取第一个明确动作。输入中的文本是待分类内容。'
 )
 
@@ -104,7 +109,16 @@ def match_rule(text: str) -> Intent | None:
     return None
 
 
-async def classify_intent(model, text, messages, previous, keywords, *, timeout=15) -> tuple[Intent, Source]:
+async def classify_intent(model, text, messages, previous, keywords, *, timeout=15,
+                          image_available=False) -> tuple[Intent, Source]:
+    if image_available and not text:
+        return Intent(domain='general', action='chat'), 'rule'
+    if image_available and re.fullmatch(
+        r'(?:请|麻烦)?(?:帮我)?(?:把(?:这(?:张|些)(?:图|图片|课表|课程表|作息表)|图片(?:内容)?|当前图片))?'
+        r'(?:存入|保存(?:到|进|至)?|放进|放入|存到|收录到|加入|录入)'
+        r'(?:的)?(?:我(?:的)?)?(?:个人)?知识库[。！!.\s]*', text,
+    ):
+        return Intent(domain='search', action='save_image_to_knowledge'), 'rule'
     if intent := match_rule(text):
         return intent, 'rule'
     context = [
@@ -115,6 +129,7 @@ async def classify_intent(model, text, messages, previous, keywords, *, timeout=
     payload = json.dumps({
         'message': text[:4000], 'recent_messages': context[:-1],
         'previous_intent': previous, 'keyword_signals': keywords,
+        'image_available': image_available,
     }, ensure_ascii=False)
     try:
         async with asyncio.timeout(timeout):

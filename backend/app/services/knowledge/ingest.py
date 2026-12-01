@@ -20,6 +20,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from app.data.models import KnowledgeChunk, KnowledgeDocument, now_utc
+from app.schemas import IngestResponse, IngestTextRequest
 from app.services.knowledge.chunking import chunk_paragraphs
 from app.services.knowledge.embedding import EMBEDDING_DIM, EmbeddingClient
 from app.services.knowledge.parsers import parse_document
@@ -74,6 +75,20 @@ async def create_pending_document(db, user_id: int, title: str, source_type: str
             raise
         await session.refresh(doc)
         return doc
+
+
+async def save_text_document(db, user_id: int, payload: IngestTextRequest, *, markdown=False) -> IngestResponse:
+    source = payload.text.encode('utf-8')
+    try:
+        doc = await create_pending_document(
+            db, user_id, payload.title, 'paste', compute_content_hash(source),
+            filename='image-notes.md' if markdown else None, file_size=len(source), source_bytes=source,
+        )
+    except DuplicateDocumentError as exc:
+        async with db.sessions() as session:
+            existing = await session.get(KnowledgeDocument, exc.existing_id)
+        return IngestResponse(doc_id=existing.id, status=existing.status, existing=True)
+    return IngestResponse(doc_id=doc.id, status=doc.status)
 
 
 async def ingest_document(db, doc_id: int, filename: str, file_bytes: bytes,

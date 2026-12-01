@@ -57,6 +57,8 @@ DEFINITIONS = (
     ToolDefinition(
         "search_knowledge", schemas.KnowledgeSearchResult, write=False, cacheable=True, permissions=()
     ),
+    ToolDefinition('save_image_to_knowledge', schemas.IngestResponse, write=True,
+                   permissions=('knowledge:document:create',)),
     ToolDefinition('find_personal_tasks', PersonalTaskList),
     ToolDefinition('find_personal_goals', PersonalGoalList),
     ToolDefinition('get_personal_review_context', PersonalReviewContext),
