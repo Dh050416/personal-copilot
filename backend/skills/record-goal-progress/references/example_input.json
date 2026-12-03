@@ -1,0 +1,21 @@
+{
+  "message": "我今天又跑了5公里",
+  "expected_intent": {
+    "domain": "personal",
+    "action": "record_goal_progress",
+    "hints": {
+      "entity": "跑步",
+      "date": "今天",
+      "amount": 5,
+      "unit": "公里"
+    }
+  },
+  "example_tool_args": {
+    "goal_id": 12,
+    "version": 3,
+    "kind": "metric",
+    "operation": "add",
+    "value": 5,
+    "unit": "公里"
+  }
+}

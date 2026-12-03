@@ -4,16 +4,20 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import tool
 from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import func, select
 
-from app.agent.graph import initial_input, make_graph
+from app.agent.graph import BILL_QUERY_TO_CARD, RECORD_GOAL_PROGRESS, initial_input, make_graph
 from app.agent.intent import Intent, classify_intent, match_rule
+from app.agent.skill_loader import SKILLS_DIR, load_skill_instructions
 from app.data.models import PersonalReview, PersonalTask, User
 from app.personal_schemas import GoalCreate, MetricProgress, TaskCreate
+from app.schemas import CreateCardsFromQueryArgs, QueryBillArgs
 from app.services.personal_goals import create_goal, record_goal_progress
 from app.services.personal_tasks import create_task
 from app.tools import OUTPUT_SCHEMAS, WRITE_TOOLS, build_tools
+from app.tools.builtin.personal.tool import FindPersonalArgs, RecordPersonalProgressArgs
 from app.tools.context import _IDEMPOTENCY_KEY
 from tests.conftest import TEST_USER_ID
 from tests.test_graph_routing import fake_llm, interrupted_payload, resume, run_to_end, tool_call_message
@@ -59,6 +63,116 @@ async def test_rule_shortcut_and_semantic_fallback():
     assert model.requests[0]['keyword_signals'] == ['skill_board']
     route, source = await classify_intent(model, '帮我处理一下', [], None, [])
     assert route == Intent(domain='general', action='clarify') and source == 'fallback'
+
+
+async def test_bill_card_skill_loads_for_structured_intent_and_keeps_approval():
+    example_path = SKILLS_DIR / BILL_QUERY_TO_CARD / 'references' / 'example_input.json'
+    example = json.loads(example_path.read_text(encoding='utf-8'))
+    route = Intent.model_validate(example['expected_intent']).model_dump(exclude_none=True)
+    filters = example['example_query_args']
+    proposal_args = {**filters, 'purpose': '报销', 'use_bill_category': True}
+    queries, writes = [], []
+
+    @tool(args_schema=QueryBillArgs, response_format='content_and_artifact')
+    async def query_bill(**kwargs):
+        """Return matching example bills."""
+        queries.append(kwargs)
+        return '查询到两笔餐饮账单。', {'count': 2, 'total': '230.00', 'filters': filters}
+
+    @tool(args_schema=CreateCardsFromQueryArgs, response_format='content_and_artifact')
+    async def create_cards_from_query(**kwargs):
+        """Record the approved example write."""
+        writes.append(kwargs)
+        return '已创建两张报销卡。', {'created_count': 2}
+
+    worker = fake_llm(
+        tool_call_message('query_bill', filters, 'find-bills'),
+        tool_call_message('create_cards_from_query', proposal_args, 'create-card-batch'),
+        AIMessage(content='已创建两张报销卡。'),
+        AIMessage(content='账单已查询。'),
+    )
+    graph = make_graph(worker, [query_bill, create_cards_from_query], WRITE_TOOLS, MemorySaver(),
+                       intent_model=RouterModel(route))
+    config = {'configurable': {'thread_id': 'bill-card-skill'}}
+    result = await graph.ainvoke(initial_input('bill-card-skill', example['message']), config)
+    approval = interrupted_payload(result)
+    assert result['intent'] == route and BILL_QUERY_TO_CARD in result['skills']
+    instructions = load_skill_instructions(BILL_QUERY_TO_CARD)
+    assert instructions in result['messages'][0].content and 'name: bill-query-to-card' not in instructions
+    assert queries == [QueryBillArgs.model_validate(filters).model_dump()] and writes == []
+    assert approval['tool'] == 'create_cards_from_query' and approval['args'] == proposal_args
+    result = await run_to_end(graph, resume('approve', approval['approval_id']), config)
+    assert writes == [CreateCardsFromQueryArgs.model_validate(proposal_args).model_dump()]
+    assert result['final'] == '已创建两张报销卡。'
+
+    read_config = {'configurable': {'thread_id': 'bill-query-only'}}
+    result = await run_to_end(graph, initial_input('bill-query-only', '查看本月账单'), read_config)
+    assert result['intent']['action'] == 'query_bills'
+    assert instructions not in result['messages'][0].content
+
+
+@pytest.mark.parametrize(('mode', 'change', 'preview'), [
+    ('metric', {'operation': 'add', 'value': 5, 'unit': '公里'}, '68% 更新到 73%'),
+    ('metric', {'operation': 'set', 'value': 15, 'unit': '公里'}, '68% 更新到 15%'),
+    ('manual', {'percent': 70}, '68% 更新到 70%'),
+    ('milestone', {'milestone_id': 30, 'completed': True}, '50% 更新到 100%'),
+])
+async def test_goal_progress_skill_loads_and_previews_each_mode(mode, change, preview):
+    example_path = SKILLS_DIR / RECORD_GOAL_PROGRESS / 'references' / 'example_input.json'
+    example = json.loads(example_path.read_text(encoding='utf-8'))
+    rule_match = mode == 'metric' and change['operation'] == 'add'
+    route = Intent.model_validate(example['expected_intent']).model_dump(exclude_none=True)
+    if rule_match:
+        message = example['message']
+        args = example['example_tool_args']
+        router = RouterModel()
+    else:
+        message = {
+            'metric': '把跑步目标的累计数更正为十五公里',
+            'manual': '把这个目标的进度改到百分之七十',
+            'milestone': '把这个目标的第二阶段标记为完成',
+        }[mode]
+        args = {'goal_id': 12, 'version': 3, 'kind': mode, **change}
+        router = RouterModel(decision('personal', 'record_goal_progress'))
+    goal = {
+        'id': 12, 'title': '示例目标', 'version': 3, 'progress_mode': mode,
+        'unit': '公里', 'current_value': '68', 'target_value': '100',
+        'progress_percent': '50' if mode == 'milestone' else '68',
+        'milestones': [{'id': 30, 'completed_at': None}, {'id': 29, 'completed_at': '2026-12-01'}],
+        'completed_milestones': 1,
+    }
+    writes = []
+
+    @tool(args_schema=FindPersonalArgs, response_format='content_and_artifact')
+    async def find_personal_goals(**kwargs):
+        """Return a goal for the progress preview."""
+        return goal['title'], {'items': [goal], 'has_more': False}
+
+    @tool(args_schema=RecordPersonalProgressArgs, response_format='content_and_artifact')
+    async def record_goal_progress(**kwargs):
+        """Record the approved progress value."""
+        writes.append(kwargs)
+        return '进度已更新。', {'goal_id': kwargs['goal_id']}
+
+    worker = fake_llm(
+        tool_call_message('find_personal_goals', {'query': '示例目标'}, 'find-goal'),
+        tool_call_message('record_goal_progress', args, 'update-goal'),
+        AIMessage(content='进度已更新。'),
+    )
+    graph = make_graph(worker, [find_personal_goals, record_goal_progress], WRITE_TOOLS, MemorySaver(),
+                       intent_model=router)
+    config = {'configurable': {'thread_id': 'goal-progress-skill'}}
+    result = await graph.ainvoke(initial_input('goal-progress-skill', message), config)
+    approval = interrupted_payload(result)
+    assert result['skills'] == [RECORD_GOAL_PROGRESS]
+    assert load_skill_instructions(RECORD_GOAL_PROGRESS) in result['messages'][0].content
+    assert result['intent'] == (route if rule_match else decision('personal', 'record_goal_progress'))
+    assert result['intent_source'] == ('rule' if rule_match else 'model')
+    assert approval['args'] == args and preview in approval['message']
+    assert writes == []
+    result = await run_to_end(graph, resume('approve', approval['approval_id']), config)
+    assert result['final'] == '进度已更新。'
+    assert writes == [RecordPersonalProgressArgs.model_validate(args).model_dump()]
 
 
 async def test_create_personal_task_requires_approval_and_replays(personal_db):

@@ -1,8 +1,7 @@
 """LangGraph Supervisor 架构：intent 领域路由 →（账单子图 | 通用 Agent）→ 输入检查点 → END。
 
 治理点：
-- 提示词分层：铁律常驻（CORE_RULES）+ 流程 Skill 按需注入（intent 节点按用户意图判定，
-  把对应 PROCESS_SKILLS 拼进 system；无关轮次只带铁律，瘦身上下文、聚焦注意力）。
+- 提示词分层：铁律常驻（CORE_RULES）+ 流程 Skill 按需注入（由 intent 节点选择对应流程）。
 - 多 Agent 协作（Supervisor 模式）：intent 节点升级为领域路由（detect_agent），
   账单域请求进入 bill_subgraph（独立子图：bill_agent → bill_approve/bill_tools 循环），
   闲聊/兜底走通用 agent 节点；interrupt（审批/输入检查点）只在 Supervisor 层，
@@ -33,6 +32,7 @@ from pydantic import ValidationError
 
 from app.agent.chat_input import input_message, latest_image, with_image_evidence
 from app.agent.intent import Intent, classify_intent
+from app.agent.skill_loader import load_skill_instructions
 from app.data.models import now_iso
 from app.errors import ToolError
 from app.tools.builtin.personal.tool import (
@@ -65,7 +65,15 @@ CORE_RULES = (
     '当前日期(Asia/Shanghai)：{date}'
 )
 
-# 流程 Skill：仅在用户意图命中时注入（按需加载），避免 15 条细节规则常驻稀释注意力
+BILL_QUERY_TO_CARD = 'bill-query-to-card'
+RECORD_GOAL_PROGRESS = 'record-goal-progress'
+FILE_PROCESS_SKILLS = {
+    BILL_QUERY_TO_CARD: BILL_QUERY_TO_CARD,
+    'skill_create': BILL_QUERY_TO_CARD,  # 兼容关键词路由的原始流程名
+    RECORD_GOAL_PROGRESS: RECORD_GOAL_PROGRESS,
+}
+
+# 共享流程提示词，按意图加载
 PROCESS_SKILLS = {
     'skill_query': (
         '【流程·查询账单】\n'
@@ -84,25 +92,6 @@ PROCESS_SKILLS = {
         '- 【随手记】用户要「记一笔/随手记/手动添加一笔」刚发生的消费或转账（没有账单文件可导入）时，'
         '用 add_bill 直接录入：金额、方向（支出 expense / 收入 income）、分类、对方、时间；'
         '不要因为没有账单文件就拒绝，也不要让用户先导入账单。'
-    ),
-    'skill_create': (
-        '【流程·创建卡片】\n'
-        '- 卡片用途未指定时默认「报销」，方向未指定时默认支出 expense，并在回复中说明。\n'
-        '- 消费分类有餐饮、交通、购物、订阅、医疗、住房、教育、其他；交易类型不等于分类。\n'
-        '- 建卡目标：用户要求把转账/某类记录做成卡片时先查询相关记录；结果恰一笔用 create_tracking_card 直接建卡；'
-        '多笔时一律用 create_cards_from_query 一次批量建完（用户用筛选条件描述「把X记录做成卡片」'
-        '默认指全部符合条件的记录，不要再默认只建最近一笔、也不要逐张 create_tracking_card 反复弹审批）；'
-        '只有用户明确指「最近一笔/最新那笔/这一笔」时才建单张。\n'
-        '- 批量建卡（多笔记录都要建卡）用 create_cards_from_query，不要逐张 create_tracking_card'
-        '（省模型往返与审批次数）；交易属性（对方/金额/时间/方向）自动从账单快照复制。\n'
-        '- 卡片分类：跟随账单已有分类（「根据账单信息放不同区域」）用 use_bill_category=True；'
-        '各张按对方/类型不同分类用 category_rules（如「张三→餐饮、李四→交通」）；'
-        '全部同分类直接用 card_category。\n'
-        '- 【零账单建卡】用户直接报出金额/用途（如「帮我加一个 80 元待 AA 的卡片」「记一张待处理卡」）'
-        '时，无需先查账单，直接用 create_tracking_card 传 amount/purpose/counterparty，bill_id 留空即可；'
-        '不要因为没有关联账单就拒绝建卡或追问账单。\n'
-        '- 【闭环强制】查询返回账单结果后，必须立即在同一轮用查到的 ID 调用 create_tracking_card'
-        '或 create_cards_from_query 完成建卡；查询只是建卡的前置，不得停在查询结果就结束作答。'
     ),
     'skill_reimburse': (
         '【流程·报销/AA/退订】\n'
@@ -187,11 +176,9 @@ def detect_agent(skills: list[str]) -> str:
 PERSONAL_RULES = (
     '你是个人规划子 Agent，当前日期 (Asia/Shanghai)：{date}。按 Supervisor 的结构化意图执行，'
     '将 hints 作为线索，查看原话和上下文核对含义。只用个人规划工具。'
-    '用户真的做过的事才可记为进度，打算或询问不用写入。'
-    '修改任务或进度前先查询属于该用户的记录并取得 ID 和 version；'
+    '修改已有记录前先查询属于该用户的记录并取得 ID 和 version；'
     '标题查询为空时可用同义词重新查询，分页结果不完整时不能据此断言唯一。'
     '找到唯一相关记录后直接申请确认，多个合理候选才请用户选择，不编造 ID、版本、单位或数值。'
-    '记录跑步等已发生量默认用 add；从原话换算出实际数量并使用目标单位。'
     '创建短任务可先只填标题放收件箱，时间明确时用带时区的 ISO 格式；'
     '截止和提醒分开，未给精确时刻可只登记已明确的信息。'
     '周月复盘先计算用户所指周期内的一天，再用 get_personal_review_context 读取真实记录；'
@@ -212,7 +199,9 @@ def build_system_message(skills: list[str], memory_text: str | None = None, *, p
     if skills:
         parts.append('以下为本次任务相关流程，严格按步骤执行：')
         for name in skills:
-            if name in PROCESS_SKILLS:
+            if name in FILE_PROCESS_SKILLS:
+                parts.append(load_skill_instructions(FILE_PROCESS_SKILLS[name]))
+            elif name in PROCESS_SKILLS:
                 parts.append(PROCESS_SKILLS[name])
     return '\n\n'.join(parts)
 
@@ -931,12 +920,13 @@ def make_personal_subgraph(model, tools, write_tools, **options):
 ACTION_SKILLS = {
     'query_bills': ['skill_query'],
     'add_bill': ['skill_query'],
-    'create_reimbursement_cards': ['skill_query', 'skill_create', 'skill_reimburse'],
+    'create_reimbursement_cards': ['skill_query', BILL_QUERY_TO_CARD, 'skill_reimburse'],
     'list_tracking_cards': ['skill_board'],
     'complete_tracking_card': ['skill_board'],
     'list_events': ['skill_schedule'], 'create_event': ['skill_schedule'],
     'update_event': ['skill_schedule'], 'complete_event': ['skill_schedule'],
     'web_search': ['skill_search'],
+    'record_goal_progress': [RECORD_GOAL_PROGRESS],
 }
 LEGACY_ACTION = {'bill': 'query_bills', 'schedule': 'list_events', 'search': 'web_search', 'general': 'chat'}
 
@@ -966,6 +956,8 @@ def make_graph(model, tools, write_tools, checkpointer=None, memory_loader=None,
       命中缓存时跳过库执行，事件带 cached=True 标记。
     - sensitive_terms: list[str] | None，敏感词列表（如密码/验证码/转账/删除）。
       命中时本轮拦截：走拒答路径，不注入业务 Skill、不调用任何工具。None 表示不启用。"""
+    for skill in set(FILE_PROCESS_SKILLS.values()):
+        load_skill_instructions(skill)
     personal_tools = [tool for tool in tools if tool.name in PERSONAL_TOOL_NAMES]
     tools = [tool for tool in tools if tool.name not in PERSONAL_TOOL_NAMES]
     agent_node = make_agent_node(model, tools, write_tools, memory_loader=memory_loader,

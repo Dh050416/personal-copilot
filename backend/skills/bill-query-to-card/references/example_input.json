@@ -1,0 +1,21 @@
+{
+  "message": "把 2026 年 11 月超过 100 元的餐饮账单做成报销卡",
+  "expected_intent": {
+    "domain": "bill",
+    "action": "create_reimbursement_cards",
+    "hints": {
+      "period": "2026-11",
+      "category": "餐饮",
+      "amount": 100,
+      "direction": "expense"
+    }
+  },
+  "example_query_args": {
+    "start_date": "2026-11-01",
+    "end_date": "2026-11-30",
+    "category": "餐饮",
+    "direction": "expense",
+    "min_amount": 100,
+    "min_amount_inclusive": false
+  }
+}

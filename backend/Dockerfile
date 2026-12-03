@@ -18,6 +18,7 @@ RUN pip install --no-cache-dir -r requirements.txt -i https://pypi.tuna.tsinghua
 
 # 复制后端代码与迁移框架
 COPY app ./app
+COPY skills ./skills
 COPY alembic ./alembic
 COPY alembic.ini .
 
