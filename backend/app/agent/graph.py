@@ -35,13 +35,13 @@ from app.agent.chat_input import input_message, latest_image, with_image_evidenc
 from app.agent.intent import Intent, classify_intent
 from app.data.models import now_iso
 from app.errors import ToolError
-from app.tools.context import _IDEMPOTENCY_KEY, _USER_ID
-from app.tools.personal import (
+from app.tools.builtin.personal.tool import (
     PERSONAL_TOOL_NAMES,
     PERSONAL_WRITE_ACTIONS,
     personal_reference,
     progress_confirmation,
 )
+from app.tools.context import _IDEMPOTENCY_KEY, _USER_ID
 
 # ---------- 提示词分层：铁律常驻 + 流程 Skill 按需注入 ----------
 

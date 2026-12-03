@@ -2,14 +2,19 @@
 
 from app import schemas
 from app.personal_schemas import ProgressResult, ReviewView, TaskView
-from app.tools.bill import build_bill_tools
-from app.tools.cards import build_cards_tools
+from app.tools.builtin.bill.tool import build_bill_tools
+from app.tools.builtin.cards.tool import build_cards_tools
+from app.tools.builtin.knowledge.tool import build_knowledge_tools
+from app.tools.builtin.memory.tool import build_memory_tools
+from app.tools.builtin.personal.tool import (
+    PersonalGoalList,
+    PersonalReviewContext,
+    PersonalTaskList,
+    build_personal_tools,
+)
+from app.tools.builtin.schedule.tool import build_schedule_tools
+from app.tools.builtin.web_search.tool import WEB_SEARCH_DEFINITION, build_search_tools
 from app.tools.definitions import ToolDefinition
-from app.tools.knowledge import build_knowledge_tools
-from app.tools.memory import build_memory_tools
-from app.tools.personal import PersonalGoalList, PersonalReviewContext, PersonalTaskList, build_personal_tools
-from app.tools.schedule import build_schedule_tools
-from app.tools.search import build_search_tools
 
 DEFINITIONS = (
     ToolDefinition("query_bill", schemas.QueryBillResult, write=False, cacheable=False, permissions=()),
@@ -39,7 +44,7 @@ DEFINITIONS = (
     ),
     ToolDefinition("save_memory", schemas.SaveMemoryResult, write=False, cacheable=False, permissions=()),
     ToolDefinition("list_tracking_cards", schemas.CardList, write=False, cacheable=True, permissions=()),
-    ToolDefinition("web_search", schemas.WebSearchResult, write=False, cacheable=True, permissions=()),
+    WEB_SEARCH_DEFINITION,
     ToolDefinition("list_events", schemas.EventList, write=False, cacheable=True, permissions=()),
     ToolDefinition(
         "create_event", schemas.EventView, write=True, cacheable=False, permissions=("schedule:event:create",)
