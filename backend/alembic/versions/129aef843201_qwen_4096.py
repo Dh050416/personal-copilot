@@ -1,7 +1,8 @@
 """Preserve legacy vectors and rebuild into the Qwen 4096-dimensional space."""
 import sqlalchemy as sa
-from alembic import op
 from pgvector.sqlalchemy import Vector
+
+from alembic import op
 
 revision = '129aef843201'
 down_revision = '08abca132100'

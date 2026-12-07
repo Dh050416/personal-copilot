@@ -12,10 +12,10 @@ RAG 个人知识库数据层：
 """
 from typing import Sequence, Union
 
-from alembic import op
 import sqlalchemy as sa
 from pgvector.sqlalchemy import Vector
 
+from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = '1b0ef0a2b7b4'

@@ -80,7 +80,7 @@ async def test_tool_messages_not_summarized():
         HumanMessage(content='继续'),
         AIMessage(content='处理中'),
     ]
-    out = await _trim_history_with_summary(msgs, 't1', 1, mgr, window_size=3)
+    await _trim_history_with_summary(msgs, 't1', 1, mgr, window_size=3)
     # 摘要只吸收普通文本，不含工具调用内容
     if mgr.calls:
         summarized_text = ' '.join(s for call in mgr.calls for s in call[2])
@@ -103,6 +103,6 @@ def test_is_summarizable_filters():
 async def test_window_disabled_falls_back():
     mgr = _FakeSummaryManager()
     history = _mk_history(15)
-    out = await _trim_history_with_summary(history, 't1', 1, mgr, window_size=0)
+    await _trim_history_with_summary(history, 't1', 1, mgr, window_size=0)
     # window_size=0 时退化为旧全量截断，不调摘要
     assert mgr.calls == []

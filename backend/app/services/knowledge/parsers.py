@@ -95,7 +95,7 @@ def parse_markdown(content: str) -> list[ParsedParagraph]:
             flush()
             level = len(m.group(1))
             title = m.group(2).strip()
-            stack = [(l, t) for l, t in stack if l < level]
+            stack = [(heading_level, title) for heading_level, title in stack if heading_level < level]
             stack.append((level, title))
             paras.append(ParsedParagraph(
                 text=title, heading_path=tuple(t for _, t in stack), level=level))
@@ -154,7 +154,7 @@ def parse_docx(file_bytes: bytes) -> list[ParsedParagraph]:
             continue
         level = heading_level(para)
         if level:
-            stack = [(l, t) for l, t in stack if l < level]
+            stack = [(heading_level, title) for heading_level, title in stack if heading_level < level]
             stack.append((level, text))
             paras.append(ParsedParagraph(
                 text=text, heading_path=tuple(t for _, t in stack), level=level))
@@ -255,7 +255,7 @@ def parse_pdf(file_bytes: bytes) -> list[ParsedParagraph]:
                     pending = ''
                 # 字号越大层级越高：>1.5 倍为一级，>1.2 倍为二级
                 level = 1 if ln['size'] > body_size * 1.5 else 2
-                stack = [(l, t) for l, t in stack if l < level]
+                stack = [(heading_level, title) for heading_level, title in stack if heading_level < level]
                 stack.append((level, text))
                 paras.append(ParsedParagraph(text=text, heading_path=_path(stack),
                                              page=page_no, level=level))

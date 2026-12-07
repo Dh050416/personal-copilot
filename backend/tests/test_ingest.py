@@ -3,7 +3,9 @@
 用 FakeEmbeddingClient 模拟 bge-m3，不依赖 ollama 服务（端到端验证另做）。
 """
 import pytest
+from sqlalchemy import select
 
+from app.data.models import KnowledgeChunk, KnowledgeDocument
 from app.services.knowledge.embedding import EMBEDDING_DIM
 from app.services.knowledge.ingest import (
     DuplicateDocumentError,
@@ -12,8 +14,6 @@ from app.services.knowledge.ingest import (
     delete_document,
     ingest_document,
 )
-from app.data.models import KnowledgeChunk, KnowledgeDocument
-from sqlalchemy import select
 
 
 class FakeEmbeddingClient:

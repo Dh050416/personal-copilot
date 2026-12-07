@@ -1,5 +1,6 @@
 """Persist bounded ingestion retry scheduling."""
 import sqlalchemy as sa
+
 from alembic import op
 
 revision = '239abf001201'

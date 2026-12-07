@@ -4,10 +4,48 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      run_agent_evals:
+        description: Run the 43 Agent cases against the configured model
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: copilot_ci_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d copilot_ci_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci_test@127.0.0.1:5432/copilot_ci_test
+      DATABASE_URL: postgresql+asyncpg://postgres:ci_test@127.0.0.1:5432/copilot_ci_test
+      CHECKPOINT_URL: postgresql://postgres:ci_test@127.0.0.1:5432/copilot_ci_test
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
     defaults:
       run:
         working-directory: backend
@@ -32,11 +70,15 @@ jobs:
         run: ruff format --check .
         continue-on-error: true   # 仓库尚未统一格式化，先只提示不阻塞
 
+      - name: Enable pgvector for test fixtures
+        run: docker exec "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U postgres -d copilot_ci_test -c 'CREATE EXTENSION IF NOT EXISTS vector'
+
       - name: Tests
-        run: pytest
+        run: python -m pytest
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend
@@ -61,6 +103,7 @@ jobs:
   # 隐私护栏：本项目处理个人账单，绝不允许数据库文件与环境变量进入仓库
   no-private-data:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: Ensure no database or env files are tracked
@@ -75,14 +118,28 @@ jobs:
           fi
           echo "OK：没有数据库或 .env 文件被追踪"
 
-  # Agent 评测集真实跑批（可选）：需要仓库 Secret 提供模型 key 才执行。
-  # 配了 secret → 每次 push 用真实模型跑 43 条用例，输出指标报告；
-  # 没配 → 自动跳过（fork 者不红）。指标不设硬门槛（temperature=0 仍非确定性），
-  # 但通过率/越权数会打印在日志里，供改 prompt 后人工对比基线。
+  # 真实模型评测由维护者手动启用，指标用于对比基线。
   evals:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_agent_evals
+    needs: backend
     runs-on: ubuntu-latest
-    # 三个 Secret（模型 key / base_url / 名称）缺一不可才跑；缺任意一个则跳过
-    if: ${{ secrets.EVAL_MODEL_API_KEY != '' && secrets.EVAL_MODEL_BASE_URL != '' }}
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: copilot_ci_eval
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d copilot_ci_eval"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci_test@127.0.0.1:5432/copilot_ci_eval
     defaults:
       run:
         working-directory: backend
@@ -100,6 +157,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Enable pgvector for eval fixtures
+        run: docker exec "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U postgres -d copilot_ci_eval -c 'CREATE EXTENSION IF NOT EXISTS vector'
+
       - name: Run eval suite against real model
         env:
           MODEL_API_KEY: ${{ secrets.EVAL_MODEL_API_KEY }}
@@ -107,4 +167,11 @@ jobs:
           MODEL_NAME: ${{ secrets.EVAL_MODEL_NAME }}
           ALLOW_CLOUD_MODEL: "true"
         run: |
-          python -m evals --limit 43 --out evals/results/ci.md --json-out evals/results/ci.json
+          for var in MODEL_API_KEY MODEL_BASE_URL MODEL_NAME; do
+            if [[ -z "${!var}" ]]; then
+              echo "::error::Set EVAL_${var} in repository Actions secrets."
+              exit 1
+            fi
+          done
+          # Each case rebuilds tables in the same disposable database.
+          python -m evals --concurrency 1 --out evals/results/ci.md

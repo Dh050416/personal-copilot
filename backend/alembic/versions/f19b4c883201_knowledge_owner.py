@@ -1,5 +1,6 @@
 """Fence stale ingestion writers."""
 import sqlalchemy as sa
+
 from alembic import op
 
 revision = 'f19b4c883201'

@@ -13,10 +13,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any, Callable, Awaitable
-
-from sqlalchemy import select
+from typing import Any, Awaitable, Callable
 
 from app.data.models import ConversationSummary, now_utc
 

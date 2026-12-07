@@ -8,7 +8,6 @@ from app.data.models import KnowledgeChunk
 from app.services.knowledge.embedding import EMBEDDING_DIM
 from app.services.knowledge.ingest import compute_content_hash, create_pending_document, ingest_document
 from app.services.knowledge.retrieval import RetrievalResult, format_results_for_model, retrieve
-from sqlalchemy import select
 
 
 def _make_vec(first: float, second: float) -> list[float]:
@@ -90,7 +89,7 @@ async def test_retrieve_user_isolation(db):
     text = '隔离测试文档内容。' * 5
     file_bytes = text.encode('utf-8')
     # 手动建 user_id=2 的文档+块
-    from app.data.models import KnowledgeDocument, KnowledgeChunk, now_utc
+    from app.data.models import KnowledgeDocument, now_utc
     async with db.sessions() as session:
         async with session.begin():
             doc = KnowledgeDocument(user_id=2, title='别人的', source_type='paste',

@@ -5,7 +5,6 @@
 - 启动时验证连接可用（建表交给 `alembic upgrade head`，不在此 create_all）。
 """
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
 
 from app.config import settings
 

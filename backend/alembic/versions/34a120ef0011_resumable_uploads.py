@@ -1,6 +1,7 @@
 """Durable resumable knowledge uploads."""
-from alembic import op
 import sqlalchemy as sa
+
+from alembic import op
 
 revision = '34a120ef0011'
 down_revision = '239abf001201'
