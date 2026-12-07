@@ -21,8 +21,9 @@ jobs:
             echo "=== 拉取最新代码 ==="
             git pull origin main
             echo "=== 重建并启动容器 ==="
-            docker compose up -d --build
+            # 必须带 docker-compose.storage.yml，否则 backend 连不上 postgres/redis
+            docker compose -f docker-compose.yml -f docker-compose.storage.yml up -d --build
             echo "=== 清理悬空镜像 ==="
             docker image prune -f
             echo "=== 容器状态 ==="
-            docker compose ps
+            docker compose -f docker-compose.yml -f docker-compose.storage.yml ps
