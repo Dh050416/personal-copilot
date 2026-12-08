@@ -89,9 +89,10 @@ export function parseNewsMarkdown(md: string): DailyNews {
       continue
     }
 
-    // 列表项：- 标题 —— 链接
-    if ((line.startsWith("- ") || line.startsWith("* ")) && current) {
-      const item = parseBulletLine(line.slice(2))
+    // 列表项：- / * / 1. 三种格式，如「- 标题 —— 链接」「1. 标题 —— 链接」
+    const listMatch = line.match(/^(?:[-*]|\d+\.)\s+(.*)$/)
+    if (listMatch && current) {
+      const item = parseBulletLine(listMatch[1])
       // 跳过「本日有效结果 N 条」这类说明行
       if (!isUrl(item.link) && item.title.includes("有效结果")) continue
       if (item.title) current.items.push(item)
