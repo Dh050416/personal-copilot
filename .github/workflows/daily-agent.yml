@@ -1,4 +1,4 @@
-name: Daily Agent Report
+name: Daily News Report
 
 on:
   schedule:
@@ -24,7 +24,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install "openai>=1.60,<3"
+        run: pip install "openai>=1.60,<3" "httpx>=0.27,<1"
 
       - name: Run Agent task
         env:
@@ -39,6 +39,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: daily-agent-report
-          path: reports/daily.md
+          name: daily-news-report
+          path: reports/daily_news.md
           retention-days: 7
