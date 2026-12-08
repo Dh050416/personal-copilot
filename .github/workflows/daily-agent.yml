@@ -7,7 +7,7 @@ on:
   workflow_dispatch: # 手动触发，方便立即测试
 
 permissions:
-  contents: read
+  contents: write # 允许把生成的新闻 push 回仓库
 
 jobs:
   run-agent:
@@ -26,19 +26,22 @@ jobs:
       - name: Install dependencies
         run: pip install "openai>=1.60,<3" "httpx>=0.27,<1"
 
-      - name: Run Agent task
+      - name: Generate news report
         env:
           MODEL_API_KEY: ${{ secrets.EVAL_MODEL_API_KEY }}
           MODEL_BASE_URL: ${{ secrets.EVAL_MODEL_BASE_URL }}
           MODEL_NAME: ${{ secrets.EVAL_MODEL_NAME }}
-        run: |
-          mkdir -p reports
-          python scripts/daily_agent_report.py
+        run: python scripts/daily_agent_report.py
 
-      - name: Upload report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-news-report
-          path: reports/daily_news.md
-          retention-days: 7
+      - name: Commit and push report
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # 只有文件真的有变化才提交（新闻抓取失败/内容不变时不产生空提交）
+          if git diff --quiet docs/daily-news.md; then
+            echo "No changes, skip commit."
+            exit 0
+          fi
+          git add docs/daily-news.md
+          git commit -m "chore: update daily news ($(date +%Y-%m-%d))"
+          git push

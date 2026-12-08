@@ -44,6 +44,7 @@ const NAV_GROUPS = [
       { to: "/bills", label: "账单", icon: "bills" },
       { to: "/reports", label: "报表", icon: "reports" },
       { to: "/knowledge", label: "知识库", icon: "knowledge" },
+      { to: "/daily-news", label: "每日要点", icon: "news" },
     ],
   },
   {
@@ -63,6 +64,7 @@ const ICONS: Record<string, string> = {
   personal: '<path d="M12 21v-8m0 4c-4 0-7-3-7-7 4 0 7 3 7 7zm0-4c0-4 3-7 7-7 0 4-3 7-7 7zM5 21h14"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',
   knowledge: '<path d="M4 4h6l2 2h8v12H4z"/><path d="M8 12h8M8 16h5"/>',
+  news: '<path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/>',
 }
 
 // 用户名首字母做头像

@@ -144,9 +144,9 @@ def main() -> int:
         f"> 来源：Bing 实时搜索 · 归纳模型 {MODEL_NAME}\n\n"
         f"{content}\n"
     )
-    out_dir = os.getenv("REPORT_DIR", "reports")
+    out_dir = os.getenv("REPORT_DIR", "docs")
     os.makedirs(out_dir, exist_ok=True)
-    out_path = os.path.join(out_dir, "daily_news.md")
+    out_path = os.path.join(out_dir, "daily-news.md")
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(report)
 
