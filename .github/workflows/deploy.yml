@@ -22,7 +22,9 @@ jobs:
             git pull origin main
             echo "=== 重建并启动容器 ==="
             # 必须带 docker-compose.storage.yml，否则 backend 连不上 postgres/redis
-            docker compose -f docker-compose.yml -f docker-compose.storage.yml up -d --build
+            # --no-cache 强制前端 npm build 层重新执行，避免 Docker 层缓存导致新页面未更新
+            docker compose -f docker-compose.yml -f docker-compose.storage.yml build --no-cache
+            docker compose -f docker-compose.yml -f docker-compose.storage.yml up -d
             echo "=== 清理悬空镜像 ==="
             docker image prune -f
             echo "=== 容器状态 ==="
