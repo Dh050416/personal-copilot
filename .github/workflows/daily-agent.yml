@@ -1,0 +1,44 @@
+name: Daily Agent Report
+
+on:
+  schedule:
+    # 每天北京时间 09:00（UTC 01:00）
+    - cron: '0 1 * * *'
+  workflow_dispatch: # 手动触发，方便立即测试
+
+permissions:
+  contents: read
+
+jobs:
+  run-agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install "openai>=1.60,<3"
+
+      - name: Run Agent task
+        env:
+          MODEL_API_KEY: ${{ secrets.EVAL_MODEL_API_KEY }}
+          MODEL_BASE_URL: ${{ secrets.EVAL_MODEL_BASE_URL }}
+          MODEL_NAME: ${{ secrets.EVAL_MODEL_NAME }}
+        run: |
+          mkdir -p reports
+          python scripts/daily_agent_report.py
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-agent-report
+          path: reports/daily.md
+          retention-days: 7
