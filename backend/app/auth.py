@@ -16,10 +16,14 @@ import os
 import secrets
 from pathlib import Path
 
+from fastapi import HTTPException, Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
-_PUBLIC_PATHS = {'/health', '/docs', '/openapi.json', '/redoc'}
+from app.data.models import User
+
+# /api/runtime 仅返回公告与功能开关，供登录页/顶栏展示，无需登录。
+_PUBLIC_PATHS = {'/health', '/docs', '/openapi.json', '/redoc', '/api/runtime'}
 _AUTH_PATHS = {'/api/auth/register', '/api/auth/login'}
 
 _ITERATIONS = 200_000
@@ -109,4 +113,34 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return JSONResponse({'detail': '未登录或登录已失效，请重新登录'}, status_code=401)
         request.state.user_id = user_id
         request.state.token = token
+        # 角色（RBAC）：每个请求从库中取最新角色，管理员调整角色后立即生效。
+        # 测试/无库上下文回退普通用户，不阻塞既有鉴权链路。
+        role = 'user'
+        username = None
+        db = getattr(request.app.state, 'db', None)
+        if db is not None:
+            try:
+                async with db.sessions() as session:
+                    user = await session.get(User, user_id)
+                if user is not None:
+                    role = user.role or 'user'
+                    username = user.username
+            except Exception:  # noqa: BLE001 - 角色加载失败不拦截已签名令牌
+                role = 'user'
+        request.state.role = role
+        request.state.username = username
         return await call_next(request)
+
+
+def current_role(request: Request) -> str:
+    return getattr(request.state, 'role', None) or 'user'
+
+
+def require_admin(request: Request) -> int:
+    """FastAPI 依赖：仅管理员可访问管理端接口。"""
+    if current_role(request) != 'admin':
+        raise HTTPException(403, '需要管理员权限')
+    user_id = getattr(request.state, 'user_id', None)
+    if user_id is None:
+        raise HTTPException(401, '未登录')
+    return user_id

@@ -8,6 +8,20 @@ from app.config import Settings
 from app.services.speech import SpeechClient
 
 
+def create_chat_model(settings: Settings, name: str, *, temperature: float | None = None,
+                      max_tokens: int | None = None) -> ChatOpenAI:
+    """按当前配置构建一个对话模型实例（管理员运行时配置切换模型时复用）。"""
+    return ChatOpenAI(
+        model=name,
+        api_key=settings.model_api_key,
+        base_url=settings.model_base_url,
+        temperature=0 if temperature is None else temperature,
+        max_tokens=settings.model_output_tokens if max_tokens is None else max_tokens,
+        timeout=settings.model_timeout_seconds,
+        max_retries=2,
+    )
+
+
 class ModelClients:
     def __init__(self, settings: Settings):
         def chat(name: str, **overrides) -> ChatOpenAI:

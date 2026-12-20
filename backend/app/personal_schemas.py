@@ -53,6 +53,9 @@ class TaskUpdate(Versioned):
     waiting_note: Notes | None = None
     reminder_at: AwareDatetime | None = None
     follow_up_at: AwareDatetime | None = None
+    scheduled_start: AwareDatetime | None = None
+    scheduled_end: AwareDatetime | None = None
+    estimate_minutes: Annotated[int, Field(ge=1, le=100000)] | None = None
 
 
 class CheckItemCreate(Versioned):
@@ -92,6 +95,12 @@ class TaskView(View):
     overdue: bool
     reminder_at: datetime | None
     follow_up_at: datetime | None
+    plan_id: int | None = None
+    parent_task_id: int | None = None
+    position: int = 0
+    estimate_minutes: int | None = None
+    scheduled_start: datetime | None = None
+    scheduled_end: datetime | None = None
     check_items: list[CheckItemView]
     checked_count: int
     check_total: int

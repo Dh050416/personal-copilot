@@ -24,7 +24,7 @@ from app.observability import langfuse_callbacks
 from app.schemas import ChatRequest, ResumeRequest
 from app.services import chat_images
 from app.services.summary import is_summarizable
-from app.tools.context import _USER_ID
+from app.tools.context import _USER_ID, _USER_ROLE
 
 router = APIRouter(prefix='/api', tags=['chat'])
 logger = logging.getLogger(__name__)
@@ -44,7 +44,8 @@ async def _shared_stream(request, thread_id, lease, graph_input, seen_start):
         runtime={'coordinator': request.app.state.coordinator},
         user_id=request.state.user_id, request_id=get_request_id(request),
         max_steps=settings.max_steps, run_timeout=settings.run_timeout_seconds,
-        max_tool_calls=settings.max_tool_calls_per_run)
+        max_tool_calls=settings.max_tool_calls_per_run,
+        user_role=getattr(request.state, 'role', None))
     return await coordinated_response(response, lease)
 
 
@@ -327,7 +328,7 @@ def _sse(run_id, event):
 
 def stream_graph(graph, graph_input, run_id, checkpointer, seen_start=0, max_steps=None,
                  runtime=None, run_timeout=None, max_tool_calls=None, user_id=None,
-                 request_id=None):
+                 request_id=None, user_role=None):
     async def stream():
         # 工具层数据隔离的 ContextVar 必须在这里设置，而不是在端点里设置：
         # 端点里的 `finally: _USER_ID.reset()` 会在 stream() 真正开始迭代前就执行，
@@ -335,6 +336,7 @@ def stream_graph(graph, graph_input, run_id, checkpointer, seen_start=0, max_ste
         # request_id 同理：流式响应在独立 task 里跑，显式 set 保证整条流的所有日志
         # （含 runner 子任务）都能自动带上本次请求的 rid。
         token = _USER_ID.set(user_id) if user_id is not None else None
+        role_token = _USER_ROLE.set(user_role) if user_role is not None else None
         rid_token = REQUEST_ID.set(request_id) if request_id else None
         try:
             yield_from = _stream_body()
@@ -343,6 +345,8 @@ def stream_graph(graph, graph_input, run_id, checkpointer, seen_start=0, max_ste
         finally:
             if rid_token is not None:
                 REQUEST_ID.reset(rid_token)
+            if role_token is not None:
+                _USER_ROLE.reset(role_token)
             if token is not None:
                 _USER_ID.reset(token)
 
@@ -684,7 +688,7 @@ async def _submit_chat(session_id, message, request):
                             max_steps=getattr(settings, 'max_steps', None),
                             run_timeout=getattr(settings, 'run_timeout_seconds', None),
                             max_tool_calls=getattr(settings, 'max_tool_calls_per_run', None),
-                            request_id=rid)
+                            request_id=rid, user_role=getattr(request.state, 'role', None))
     except BaseException:  # noqa: BLE001 - 释放锁后必须原样抛出，不能吞异常
         _release_runtime_lock(rt, 'chat_setup_failed', request_id=rid, thread_id=thread_id)
         raise
@@ -762,7 +766,7 @@ async def resume(run_id: str, payload: ResumeRequest, request: Request):
                             max_steps=getattr(settings, 'max_steps', None),
                             run_timeout=getattr(settings, 'run_timeout_seconds', None),
                             max_tool_calls=getattr(settings, 'max_tool_calls_per_run', None),
-                            request_id=rid)
+                            request_id=rid, user_role=getattr(request.state, 'role', None))
     except BaseException:  # noqa: BLE001 - 同上，置位后流启动前的窗口
         _release_runtime_lock(rt, 'resume_setup_failed', request_id=rid, thread_id=run_id)
         raise

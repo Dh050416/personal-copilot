@@ -12,7 +12,8 @@ logger = logging.getLogger(__name__)
 
 ACTIONS = {
     'personal': ('create_personal_task', 'query_personal_tasks', 'update_personal_task',
-                 'query_personal_goals', 'record_goal_progress', 'draft_review', 'save_review'),
+                 'query_personal_goals', 'record_goal_progress', 'draft_review', 'save_review',
+                 'generate_plan', 'query_plan', 'replan_plan', 'activate_plan', 'apply_replan'),
     'bill': ('query_bills', 'add_bill', 'create_reimbursement_cards', 'list_tracking_cards', 'complete_tracking_card'),
     'schedule': ('list_events', 'create_event', 'update_event', 'complete_event'),
     'search': ('web_search', 'search_knowledge', 'save_image_to_knowledge'),
@@ -52,6 +53,18 @@ class Intent(BaseModel):
 # Anchor rules to a complete, explicit request. Broad legacy words are hints for the model.
 RULES = (
     (r'(?:你好|您好|嗨|hello|hi)[！!。.\s]*', 'general', 'chat'),
+    (r'(?:请|麻烦)?(?:帮我)?(?:生成|制定|做|出)?(?:一份|一个)?(?:事务|学习|工作|项目)?规划'
+     r'[：:，,\s]*(?P<entity>.+)[。！!\s]*', 'personal', 'generate_plan'),
+    (r'(?:请|麻烦)?(?:帮我)?(?:规划|制定(?:一份|个)?(?:计划|规划)|做(?:一份|个)?(?:计划|规划))'
+     r'(?:[：:，,\s]*(?P<entity>.+))?[。！!\s]*', 'personal', 'generate_plan'),
+    (r'(?:请|麻烦)?(?:帮我)?(?:重新规划|重规划|调整(?:一下)?(?:规划|计划)|重排(?:规划|计划))'
+     r'(?:[：:，,\s]*(?P<entity>.+))?[。！!\s]*', 'personal', 'replan_plan'),
+    (r'(?:请|麻烦)?(?:帮我)?(?:应用|确认应用|采用)(?:该|这个|这份|一下)?(?:重规划|调整建议|重规划建议)'
+     r'[。！!\s]*', 'personal', 'apply_replan'),
+    (r'(?:请|麻烦)?(?:帮我)?(?:确认|同意|激活|确认创建)(?:该|这个|这份|一下)?(?:规划|草案|计划)'
+     r'(?:草案)?(?:并)?(?:创建任务|生成任务)?[。！!\s]*', 'personal', 'activate_plan'),
+    (r'(?:请|麻烦)?(?:帮我)?(?:查看|看一下|看看|列出|查)(?:一下)?(?:我的)?(?:事务)?(?:规划|计划)(?:列表)?[。！!\s]*',
+     'personal', 'query_plan'),
     (r'(?:请|麻烦)?(?:帮我)?(?:做|生成|起草|总结|看看)'
      r'(?P<period>本周|上周|这周|本月|上月|这个月|上个月)(?:的)?复盘(?:草稿)?[。！!\s]*', 'personal', 'draft_review'),
     (r'(?:请)?(?:帮我)?(?:查看|看一下|查一下|查|列出)'
@@ -86,6 +99,12 @@ ROUTER_PROMPT = (
     '已发生的活动可提供进度候选，计划或假设不记成绩。回答系统能力、咨询或闲聊选 general/chat。'
     '对追问使用最近对话及先前路由理解指代，指代和意图都不清楚时选 general/clarify。'
     '“做周复盘”先归 draft_review；明确保存复盘或回复保存这份复盘才归 save_review。'
+    '“帮我规划两周内完成课程设计，工作日晚上最多两小时”这类从需求出发生成计划的归 personal/generate_plan；'
+    '“看看我的规划/计划列表”归 personal/query_plan；'
+    '“任务延期了/帮我重新规划/调整计划”归 personal/replan_plan；'
+    '“确认这份规划/按草案创建任务”归 personal/activate_plan；'
+    '“应用这个重规划建议/采用调整方案”归 personal/apply_replan；'
+    '单纯新增一个任务、记录目标进度仍归原有 action。'
     '有图片资料时，只按用户消息判断要执行的动作。询问、分析、描述或识别上传的图片属于 general/chat，'
     '只有用户明确要求把图片内容存入个人知识库时才选 search/save_image_to_knowledge。'
     '保存范围是当前或最近一组图片；用户指向更早或不明确的图片时，选 general/clarify。'
@@ -105,7 +124,10 @@ def match_rule(text: str) -> Intent | None:
     for pattern, domain, action in RULES:
         match = re.fullmatch(pattern, text, flags=re.IGNORECASE)
         if match:
-            return Intent.model_validate({'domain': domain, 'action': action, 'hints': match.groupdict()})
+            hints = match.groupdict()
+            if hints.get('entity'):
+                hints['entity'] = str(hints['entity']).strip()[:255] or None
+            return Intent.model_validate({'domain': domain, 'action': action, 'hints': hints})
     return None
 
 

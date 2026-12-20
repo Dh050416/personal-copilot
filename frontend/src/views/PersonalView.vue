@@ -51,6 +51,7 @@ async function markRead(id: number) {
 
     <nav class="personal-tabs" aria-label="个人规划">
       <RouterLink :to="{ name: 'personal-tasks' }">个人任务</RouterLink>
+      <RouterLink :to="{ name: 'personal-plans' }">智能规划</RouterLink>
       <RouterLink :to="{ name: 'personal-goals' }">长期目标</RouterLink>
       <RouterLink :to="{ name: 'personal-reviews' }">复盘记录</RouterLink>
     </nav>

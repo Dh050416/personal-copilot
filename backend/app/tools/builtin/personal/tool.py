@@ -1,4 +1,5 @@
 """Chat tools backed by the same personal-planning services as the REST API."""
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import date
 from decimal import ROUND_DOWN, Decimal, localcontext
@@ -36,6 +37,8 @@ from app.services import personal_goals, personal_reviews, personal_tasks
 from app.services.personal_common import owned
 from app.tools.context import _IDEMPOTENCY_KEY, current_user_id
 
+logger = logging.getLogger(__name__)
+
 T = TypeVar('T', bound=BaseModel)
 PROGRESS_SCHEMA = TypeAdapter(ProgressUpdate)
 PERSONAL_WRITE_ACTIONS = {
@@ -43,9 +46,13 @@ PERSONAL_WRITE_ACTIONS = {
     'update_personal_task': 'update_personal_task',
     'record_goal_progress': 'record_goal_progress',
     'save_review': 'save_personal_review',
+    'activate_plan': 'activate_plan',
+    'apply_replan': 'apply_replan',
 }
 PERSONAL_TOOL_NAMES = frozenset((
     *PERSONAL_WRITE_ACTIONS.values(), 'find_personal_tasks', 'find_personal_goals', 'get_personal_review_context',
+    'generate_plan', 'list_plans', 'get_plan_detail', 'activate_plan',
+    'replan_plan', 'apply_replan', 'list_preferences', 'save_preference',
 ))
 
 
@@ -190,7 +197,7 @@ def progress_confirmation(args, messages):
         return None
 
 
-def build_personal_tools(db, embedding_client=None):
+def build_personal_tools(db, embedding_client=None, *, review_model=None, runtime=None):
     @tool('find_personal_tasks', args_schema=FindTasksArgs, response_format='content_and_artifact')
     async def find_personal_tasks(**kwargs):
         """查找个人任务候选。query 传标题中的关键词，完成任务前先查询未完成记录。"""
@@ -306,7 +313,17 @@ def build_personal_tools(db, embedding_client=None):
             )
             return f'已保存 {result.period_start} 开始的{"周" if args.kind == "week" else "月"}复盘。', result
 
-        return await write_personal(db, 'review_save', ReviewView, execute)
+        content, result = await write_personal(db, 'review_save', ReviewView, execute)
+        enabled = runtime is None or runtime.get('preference_extraction_enabled', True)
+        if enabled:
+            from app.services.planning import preferences as preference_service
+            model = review_model() if callable(review_model) else review_model
+            try:
+                await preference_service.sync_review_preferences(
+                    db, current_user_id(), model, result, embedding_client)
+            except Exception:  # noqa: BLE001 - 偏好沉淀失败不影响复盘保存
+                logger.warning('chat review preference sync failed', exc_info=True)
+        return content, result
 
     return [
         find_personal_tasks, create_personal_task, update_personal_task, find_personal_goals,

@@ -128,6 +128,10 @@ async function submit(): Promise<void> {
           {{ mode === "login" ? "去注册" : "去登录" }}
         </a>
       </p>
+      <p class="auth-privacy">
+        登录即表示你了解并同意
+        <RouterLink class="auth-link" to="/privacy">《隐私与数据说明》</RouterLink>
+      </p>
     </div>
   </div>
 </template>
@@ -140,6 +144,18 @@ async function submit(): Promise<void> {
   justify-content: center;
   padding: 24px;
   background: var(--bg);
+}
+
+.auth-privacy {
+  margin: 14px 0 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.auth-link {
+  color: var(--primary);
+  cursor: pointer;
 }
 
 .auth-card {

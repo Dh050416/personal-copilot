@@ -126,13 +126,17 @@ async def clear_reminders(session, task, kind=None):
     await session.execute(update(PersonalTaskReminder).where(*filters).values(state='cancelled'))
 
 
-async def create_task(session, user_id, payload, *, origin_review_id=None, origin_action_key=None):
+async def create_task(session, user_id, payload, *, origin_review_id=None, origin_action_key=None,
+                      plan_id=None, parent_task_id=None, position=0, estimate_minutes=None,
+                      scheduled_start=None, scheduled_end=None):
     if payload.goal_id is not None:
         await owned(session, PersonalGoal, user_id, payload.goal_id)
     fields = payload.model_dump(exclude={'reminder_at'})
     task = PersonalTask(
         user_id=user_id, **fields, is_waiting=False,
         origin_review_id=origin_review_id, origin_action_key=origin_action_key,
+        plan_id=plan_id, parent_task_id=parent_task_id, position=position,
+        estimate_minutes=estimate_minutes, scheduled_start=scheduled_start, scheduled_end=scheduled_end,
     )
     session.add(task)
     await session.flush()

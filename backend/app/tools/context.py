@@ -13,6 +13,12 @@ _IDEMPOTENCY_KEY: ContextVar[str | None] = ContextVar("idempotency_key", default
 # 当前请求用户（多用户数据隔离）：由 chat.py 在发起 run 时经 config 设置，工具层读取
 # 后对所有数据读写按 user_id 过滤，确保不同账号之间数据完全隔离。
 _USER_ID: ContextVar[int | None] = ContextVar("user_id", default=None)
+# 当前请求用户角色（RBAC）：工具执行前按注册表 permissions 元数据校验是否放行。
+_USER_ROLE: ContextVar[str | None] = ContextVar("user_role", default=None)
+
+
+def current_user_role() -> str:
+    return _USER_ROLE.get() or "user"
 
 
 def current_user_id() -> int:

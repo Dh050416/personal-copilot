@@ -21,6 +21,7 @@ onUnmounted(() => {
 })
 
 const username = computed(() => getCurrentUser()?.username ?? "")
+const isAdmin = computed(() => getCurrentUser()?.role === "admin")
 
 function handleLogout(): void {
   logout()
@@ -101,6 +102,25 @@ const avatarLetter = computed(() => (username.value || "U").charAt(0).toUpperCas
           <span>{{ item.label }}</span>
           <span v-if="item.icon === 'personal' && reminders.items.length" class="reminder-count"
             :aria-label="reminders.items.length + ' 条未读提醒'">{{ reminders.items.length }}</span>
+        </RouterLink>
+        <RouterLink
+          v-if="group.section === '系统' && isAdmin"
+          to="/admin"
+          class="nav-item"
+        >
+          <svg
+            class="nav-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7z" />
+            <path d="M9 12l2 2 4-4" />
+          </svg>
+          <span>管理后台</span>
         </RouterLink>
       </template>
     </nav>

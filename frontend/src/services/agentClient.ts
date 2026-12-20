@@ -5,14 +5,9 @@
  * 组件不直接接触 fetch，后续更换基址、加鉴权或重试只需改这里。
  */
 import type { AgentEvent } from "../tools/types"
+import { API_BASE, http, httpErrorText, setUnauthorizedHandler } from "./http"
 
-/**
- * 后端地址。默认与前端同源（空字符串），由 vite.config.ts 的 /api 代理转发到
- * 127.0.0.1:8000 —— 避免跨域预检被后端鉴权拦截，也无需额外配置。
- * 需要直连其他后端（跨域部署）时设置 VITE_API_BASE 为完整地址，
- * 并把该地址加入后端 CORS_ORIGINS。
- */
-export const API_BASE: string = (import.meta.env.VITE_API_BASE ?? "").replace(/\/$/, "")
+export { API_BASE } from "./http"
 
 /** 用户令牌（localStorage 持久化）。登录成功后由后端签发，所有请求经 Bearer 携带。 */
 const TOKEN_KEY = "copilot_access_token"
@@ -21,6 +16,7 @@ const USER_KEY = "copilot_user"
 export interface CurrentUser {
   id: number
   username: string
+  role?: "user" | "admin" | string
 }
 
 export function getAccessToken(): string {
@@ -82,32 +78,28 @@ function authHeaders(): Record<string, string> {
 
 /** 注册新账号，成功返回并写入凭证。 */
 export async function register(username: string, password: string): Promise<CurrentUser> {
-  const response = await fetch(`${API_BASE}/api/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }),
-  })
-  const data = (await response.json()) as { token?: string; user?: CurrentUser; detail?: string }
-  if (!response.ok || !data.token || !data.user) {
-    throw new Error(data.detail || "注册失败")
+  try {
+    const { data } = await http.post<{ token?: string; user?: CurrentUser }>(
+      "/api/auth/register", { username, password })
+    if (!data.token || !data.user) throw new Error("注册失败")
+    applyAuth(data.token, data.user)
+    return data.user
+  } catch (error) {
+    throw new Error(httpErrorText(error, "注册失败"))
   }
-  applyAuth(data.token, data.user)
-  return data.user
 }
 
 /** 登录，成功返回并写入凭证。 */
 export async function login(username: string, password: string): Promise<CurrentUser> {
-  const response = await fetch(`${API_BASE}/api/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }),
-  })
-  const data = (await response.json()) as { token?: string; user?: CurrentUser; detail?: string }
-  if (!response.ok || !data.token || !data.user) {
-    throw new Error(data.detail || "登录失败")
+  try {
+    const { data } = await http.post<{ token?: string; user?: CurrentUser }>(
+      "/api/auth/login", { username, password })
+    if (!data.token || !data.user) throw new Error("登录失败")
+    applyAuth(data.token, data.user)
+    return data.user
+  } catch (error) {
+    throw new Error(httpErrorText(error, "登录失败"))
   }
-  applyAuth(data.token, data.user)
-  return data.user
 }
 
 /** 401 未登录统一处理：清凭证并跳转登录页（由 router 守卫或调用方触发）。 */
@@ -115,6 +107,7 @@ let onUnauthorized: (() => void) | null = null
 
 export function setOnUnauthorized(handler: (() => void) | null): void {
   onUnauthorized = handler
+  setUnauthorizedHandler(handler ? handleUnauthorized : null)
 }
 
 function handleUnauthorized(): void {
@@ -124,10 +117,13 @@ function handleUnauthorized(): void {
 
 /** 校验当前令牌是否仍有效，返回用户信息。 */
 export async function fetchMe(): Promise<CurrentUser> {
-  const response = await fetch(`${API_BASE}/api/auth/me`, { headers: authHeaders() })
-  const data = (await response.json()) as CurrentUser & { detail?: string }
-  if (!response.ok) throw new Error(data.detail || "登录已失效")
-  return data
+  try {
+    const { data } = await http.get<CurrentUser>("/api/auth/me")
+    setCurrentUser(data)
+    return data
+  } catch (error) {
+    throw new Error(httpErrorText(error, "登录已失效"))
+  }
 }
 
 async function consume(response: Response, onEvent: (event: AgentEvent) => void): Promise<void> {

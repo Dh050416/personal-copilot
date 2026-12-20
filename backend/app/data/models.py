@@ -6,6 +6,7 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Identity,
@@ -78,6 +79,7 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(16), default='user', server_default='user')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
 
@@ -409,10 +411,13 @@ class PersonalTask(_PersonalOwned, _PersonalTimestamps, Base):
     __table_args__ = (
         ForeignKeyConstraint(['user_id', 'goal_id'], ['personal_goals.user_id', 'personal_goals.id']),
         ForeignKeyConstraint(['user_id', 'origin_review_id'], ['personal_reviews.user_id', 'personal_reviews.id']),
+        ForeignKeyConstraint(['user_id', 'plan_id'], ['personal_plans.user_id', 'personal_plans.id']),
         UniqueConstraint('user_id', 'id', name='uq_personal_task_owner'),
         UniqueConstraint('user_id', 'origin_review_id', 'origin_action_key', name='uq_personal_task_review_action'),
         Index('ix_personal_task_owner_status_updated', 'user_id', 'board_status', 'updated_at'),
         Index('ix_personal_task_owner_due', 'user_id', 'due_at'),
+        Index('ix_personal_task_owner_plan', 'user_id', 'plan_id'),
+        Index('ix_personal_task_owner_parent', 'user_id', 'parent_task_id'),
         CheckConstraint("board_status IN ('inbox','todo','doing','done')", name='ck_personal_task_status'),
         CheckConstraint("(board_status = 'done') = (completed_at IS NOT NULL)", name='ck_personal_task_completion'),
         CheckConstraint(
@@ -436,6 +441,12 @@ class PersonalTask(_PersonalOwned, _PersonalTimestamps, Base):
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    plan_id: Mapped[int | None] = mapped_column(BigInteger)
+    parent_task_id: Mapped[int | None] = mapped_column(BigInteger)
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default=text('0'))
+    estimate_minutes: Mapped[int | None] = mapped_column(Integer)
+    scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scheduled_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     version: Mapped[int] = mapped_column(default=1)
 
 
@@ -488,4 +499,84 @@ class PersonalTaskReminder(_PersonalOwned, Base):
     available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+
+class PersonalPlan(_PersonalOwned, _PersonalTimestamps, Base):
+    """事务规划：一句话需求 → 结构化需求 + 任务树草案 → 确认后落为个人任务。
+
+    draft_items 保存拆解出的任务树（含 key/parent_key/时间节点/预估时长），
+    requirement 保存需求理解 Agent 抽取的目标、截止、约束与成功标准；
+    status: draft（待确认）→ active（执行中）→ completed / archived。
+    """
+    __tablename__ = 'personal_plans'
+    __table_args__ = (
+        ForeignKeyConstraint(['user_id', 'goal_id'], ['personal_goals.user_id', 'personal_goals.id']),
+        UniqueConstraint('user_id', 'id', name='uq_personal_plan_owner'),
+        Index('ix_personal_plan_owner_updated', 'user_id', 'updated_at'),
+        CheckConstraint("status IN ('draft','active','completed','archived')", name='ck_personal_plan_status'),
+    )
+    goal_id: Mapped[int | None] = mapped_column(BigInteger)
+    title: Mapped[str] = mapped_column(String(255))
+    raw_input: Mapped[str] = mapped_column(Text)
+    requirement: Mapped[dict] = mapped_column(JSONB, default=dict)
+    draft_items: Mapped[list] = mapped_column(JSONB, default=list)
+    status: Mapped[str] = mapped_column(String(16), default='draft')
+    source: Mapped[str] = mapped_column(String(16), default='api')
+    version: Mapped[int] = mapped_column(default=1)
+
+
+class PersonalPlanRevision(_PersonalOwned, Base):
+    """重规划留痕：进度追踪 Agent 生成的重规划草案，用户确认后写回任务并置 applied。"""
+    __tablename__ = 'personal_plan_revisions'
+    __table_args__ = (
+        ForeignKeyConstraint(['user_id', 'plan_id'], ['personal_plans.user_id', 'personal_plans.id']),
+        Index('ix_personal_plan_revision_owner_plan', 'user_id', 'plan_id', 'created_at'),
+        CheckConstraint("status IN ('proposed','applied','dismissed')",
+                        name='ck_personal_plan_revision_status'),
+        CheckConstraint("trigger IN ('manual','overdue','risk','review')",
+                        name='ck_personal_plan_revision_trigger'),
+    )
+    plan_id: Mapped[int] = mapped_column(BigInteger)
+    trigger: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(Text, default='')
+    status: Mapped[str] = mapped_column(String(16), default='proposed')
+    before_snapshot: Mapped[list] = mapped_column(JSONB, default=list)
+    after_snapshot: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PersonalPreference(_PersonalOwned, _PersonalTimestamps, Base):
+    """偏好向量记忆：长期记忆的「可检索」层。
+
+    - 来源：用户明确表达、复盘沉淀、行为归纳（source 记录来源与溯源 ID）。
+    - embedding 用 pgvector Vector(4096)，与知识库共用同一 EmbeddingClient；
+      embedding_model 记录模型指纹，召回时按用户 + 模型隔离。
+    - 维度 4096 不能建 HNSW，按用户过滤后精确余弦检索（个人偏好量级很小）。
+    """
+    __tablename__ = 'personal_preferences'
+    __table_args__ = (
+        UniqueConstraint('user_id', 'content_hash', name='uq_personal_preference_content'),
+        Index('ix_personal_preference_owner_updated', 'user_id', 'updated_at'),
+        Index('ix_personal_preference_owner_category', 'user_id', 'category'),
+        CheckConstraint("category IN ('time','priority','style','avoidance','habit','other')",
+                        name='ck_personal_preference_category'),
+    )
+    category: Mapped[str] = mapped_column(String(32))
+    content: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(24), default='explicit')
+    source_id: Mapped[int | None] = mapped_column(BigInteger)
+    confidence: Mapped[float] = mapped_column(Float, default=0.8)
+    embedding: Mapped[Vector | None] = mapped_column(Vector(4096), nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+
+class SystemSetting(Base):
+    """系统级配置（管理员后台维护）：key → JSON 值。"""
+    __tablename__ = 'system_settings'
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONB, default=dict)
+    updated_by: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 

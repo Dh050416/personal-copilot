@@ -9,11 +9,12 @@ from app.tools.context import _USER_ID, current_user_id
 def test_all_registered_tools_have_execution_contracts():
     tools = build_tools(db=None)
     names = [tool.name for tool in tools]
-    assert len(names) == len(set(names)) == 21
+    assert len(names) == len(set(names)) == 29
     assert set(names) == set(OUTPUT_SCHEMAS) == set(registry.TOOL_DEFINITIONS)
     assert "add_bill" in names and "add_bill" in WRITE_TOOLS
     assert not WRITE_TOOLS & CACHEABLE_TOOLS
-    assert set(TOOL_PERMISSIONS) == set(WRITE_TOOLS)
+    # 写工具必须声明权限；只读但具副作用/敏感的工具（如规划生成、偏好写入）也可声明权限
+    assert set(WRITE_TOOLS) <= set(TOOL_PERMISSIONS)
     for tool in tools:
         assert tool.args_schema.model_json_schema()["additionalProperties"] is False
         assert tool.response_format == "content_and_artifact"

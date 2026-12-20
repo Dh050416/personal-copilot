@@ -29,6 +29,11 @@ class LoginRequest(StrictModel):
 class UserView(StrictModel):
     id: int
     username: str
+    role: str = 'user'
+
+
+class AccountDeleteRequest(StrictModel):
+    password: str = Field(min_length=1, max_length=128)
 
 
 class AuthResponse(StrictModel):

@@ -2,6 +2,13 @@
 
 from app import schemas
 from app.personal_schemas import ProgressResult, ReviewView, TaskView
+from app.planning_schemas import (
+    PlanList,
+    PlanRevisionView,
+    PlanView,
+    PreferenceList,
+    PreferenceView,
+)
 from app.tools.builtin.bill.tool import build_bill_tools
 from app.tools.builtin.cards.tool import build_cards_tools
 from app.tools.builtin.knowledge.tool import build_knowledge_tools
@@ -12,6 +19,7 @@ from app.tools.builtin.personal.tool import (
     PersonalTaskList,
     build_personal_tools,
 )
+from app.tools.builtin.planning.tool import build_planning_tools
 from app.tools.builtin.schedule.tool import build_schedule_tools
 from app.tools.builtin.web_search.tool import WEB_SEARCH_DEFINITION, build_search_tools
 from app.tools.definitions import ToolDefinition
@@ -71,6 +79,19 @@ DEFINITIONS = (
     ToolDefinition('update_personal_task', TaskView, write=True, permissions=('personal:task:update',)),
     ToolDefinition('record_goal_progress', ProgressResult, write=True, permissions=('personal:goal:progress',)),
     ToolDefinition('save_personal_review', ReviewView, write=True, permissions=('personal:review:save',)),
+    # ----- P0 智能规划闭环 -----
+    ToolDefinition('generate_plan', PlanView, write=False, cacheable=False, permissions=('personal:plan:create',)),
+    ToolDefinition('list_plans', PlanList, write=False, cacheable=False, permissions=()),
+    ToolDefinition('get_plan_detail', PlanView, write=False, cacheable=False, permissions=()),
+    ToolDefinition('activate_plan', PlanView, write=True, cacheable=False,
+                   permissions=('personal:plan:activate',)),
+    ToolDefinition('replan_plan', PlanRevisionView, write=False, cacheable=False,
+                   permissions=('personal:plan:replan',)),
+    ToolDefinition('apply_replan', PlanView, write=True, cacheable=False,
+                   permissions=('personal:plan:apply',)),
+    ToolDefinition('list_preferences', PreferenceList, write=False, cacheable=False, permissions=()),
+    ToolDefinition('save_preference', PreferenceView, write=False, cacheable=False,
+                   permissions=('personal:preference:write',)),
 )
 
 TOOL_DEFINITIONS = {definition.name: definition for definition in DEFINITIONS}
@@ -82,7 +103,7 @@ TOOL_PERMISSIONS = {d.name: d.permissions for d in DEFINITIONS if d.permissions}
 OUTPUT_SCHEMAS = {d.name: d.output_schema for d in DEFINITIONS}
 
 
-def build_tools(db, embedding_client=None):
+def build_tools(db, embedding_client=None, *, planning_model=None, runtime=None, review_model=None):
     registered = {}
     for factory in (
         build_bill_tools,
@@ -91,12 +112,19 @@ def build_tools(db, embedding_client=None):
         build_search_tools,
         build_schedule_tools,
         build_knowledge_tools,
-        build_personal_tools,
     ):
         for tool in factory(db, embedding_client):
             if tool.name in registered:
                 raise ValueError(f"Duplicate tool: {tool.name}")
             registered[tool.name] = tool
+    for tool in build_personal_tools(db, embedding_client, review_model=review_model, runtime=runtime):
+        if tool.name in registered:
+            raise ValueError(f"Duplicate tool: {tool.name}")
+        registered[tool.name] = tool
+    for tool in build_planning_tools(db, embedding_client, planning_model=planning_model, runtime=runtime):
+        if tool.name in registered:
+            raise ValueError(f"Duplicate tool: {tool.name}")
+        registered[tool.name] = tool
     if registered.keys() != TOOL_DEFINITIONS.keys():
         raise ValueError("Tool factories and definitions do not match")
     for name, tool in registered.items():

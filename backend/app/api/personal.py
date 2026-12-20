@@ -1,10 +1,12 @@
 from datetime import date
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.data.models import PersonalGoal, PersonalTask
+from app.services.planning import preferences as preference_service
 from app.personal_schemas import (
     CheckItemCreate,
     CheckItemUpdate,
@@ -30,6 +32,7 @@ from app.services import personal_goals, personal_reviews, personal_tasks
 from app.services.personal_common import owned
 
 router = APIRouter(prefix='/api/personal', tags=['personal'])
+logger = logging.getLogger(__name__)
 Limit = Annotated[int, Query(ge=1, le=200)]
 Offset = Annotated[int, Query(ge=0)]
 TimezoneName = Annotated[str, Query(min_length=1, max_length=64)]
@@ -199,11 +202,22 @@ async def get_review(
 
 @router.put('/reviews', response_model=ReviewView)
 async def save_review(
-    session: Session, user_id: UserId, payload: ReviewSave, kind: PeriodKind = 'week', day: date | None = None,
+    session: Session, user_id: UserId, request: Request, payload: ReviewSave,
+    kind: PeriodKind = 'week', day: date | None = None,
     timezone: TimezoneName = personal_reviews.DEFAULT_TIMEZONE,
 ):
     view = await personal_reviews.save_review(session, user_id, kind, day, timezone, payload)
     await session.commit()
+    runtime = getattr(request.app.state, 'runtime', None) or {}
+    if view.status == 'saved' and runtime.get('preference_extraction_enabled', True):
+        try:
+            await preference_service.sync_review_preferences(
+                request.app.state.db, user_id,
+                getattr(request.app.state, 'personal_review_model', None), view,
+                getattr(request.app.state, 'embedding_client', None),
+            )
+        except Exception:  # noqa: BLE001 - 偏好抽取失败不影响复盘保存
+            logger.warning('review preference sync failed', exc_info=True)
     return view
 
 

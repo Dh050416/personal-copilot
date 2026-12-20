@@ -19,6 +19,8 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from sqlalchemy import select
 
 from app.agent.graph import ToolResultCache, make_graph
+from app.api.admin import router as admin_router
+from app.api.admin import public_router as runtime_router
 from app.api.auth import router as auth_router
 from app.api.bill_imports import router as bill_imports_router
 from app.api.bill_refunds import router as bill_refunds_router
@@ -29,6 +31,7 @@ from app.api.events import router as events_router
 from app.api.knowledge import router as knowledge_router
 from app.api.memory import router as memory_router
 from app.api.personal import router as personal_router
+from app.api.planning import router as planning_router
 from app.api.reports import router as reports_router
 from app.api.speech import router as speech_router
 from app.auth import AuthMiddleware, load_or_create_secret
@@ -40,6 +43,7 @@ from app.middleware import REQUEST_ID_HEADER, RequestIdMiddleware, get_request_i
 from app.model_access import ModelClients
 from app.observability import flush as langfuse_flush
 from app.observability import init_langfuse
+from app.runtime_settings import apply_runtime, load_overrides
 from app.tools import CACHEABLE_TOOLS, OUTPUT_SCHEMAS, WRITE_TOOLS, build_tools
 
 # 应用导入期就装好 JSON 日志（脚本 / pytest 入口不经过 uvicorn）。
@@ -55,8 +59,16 @@ async def lifespan(app: FastAPI):
     models = ModelClients(settings)
     init_langfuse(settings)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    app.state.settings = settings
     db = Database(settings.database_url)
     await db.initialize()
+    app.state.db = db
+    # 管理员运行时配置：默认值叠加已保存覆盖项，并即时应用到进程（规划/复盘模型、Agent 上限）
+    app.state.planning_model = models.agent
+    app.state.personal_review_model = models.review
+    runtime = await load_overrides(db)
+    runtime = apply_runtime(app, runtime)
+    app.state.runtime = runtime
     # 用户令牌签名密钥：环境变量或 data/auth_secret（容器重启后令牌仍有效）
     auth_secret = load_or_create_secret(settings.data_dir)
     checkpoint_cm = AsyncPostgresSaver.from_conn_string(settings.checkpoint_url)
@@ -92,7 +104,12 @@ async def lifespan(app: FastAPI):
         base_url=settings.embedding_base_url, api_key=settings.embedding_api_key,
         model=settings.embedding_model_name, batch_size=settings.embedding_batch_size,
         revision=settings.embedding_revision)
-    graph = make_graph(models.agent, build_tools(db, embedding_client), WRITE_TOOLS, checkpointer,
+    graph = make_graph(models.agent,
+                       build_tools(db, embedding_client,
+                                   planning_model=lambda: getattr(app.state, 'planning_model', models.agent),
+                                   review_model=lambda: getattr(app.state, 'personal_review_model', models.review),
+                                   runtime=app.state.runtime),
+                       WRITE_TOOLS, checkpointer,
                        memory_loader=load_memory_text,
                        tool_timeout=settings.tool_timeout_seconds,
                        model_retries=settings.model_retries,
@@ -112,7 +129,7 @@ async def lifespan(app: FastAPI):
     app.state.auth_secret = auth_secret
     app.state.checkpointer = checkpointer
     app.state.graph = graph
-    app.state.personal_review_model = models.review
+    # personal_review_model 由 apply_runtime 按运行时配置设置，此处不再覆盖
     app.state.vision_model = models.vision
     app.state.speech_client = models.speech
     app.state.tool_cache = tool_cache
@@ -149,7 +166,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_boot_settings.cors_origins,
     allow_credentials=False,
-    allow_methods=['GET', 'POST', 'DELETE', 'OPTIONS'],
+    allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allow_headers=['*'],
 )
 # 访问鉴权：按用户令牌（user_id 签名）隔离数据。注册/登录/健康检查放行。
@@ -166,8 +183,11 @@ app.include_router(events_router)
 app.include_router(memory_router)
 app.include_router(reports_router)
 app.include_router(personal_router)
+app.include_router(planning_router)
 app.include_router(knowledge_router)
 app.include_router(speech_router)
+app.include_router(admin_router)
+app.include_router(runtime_router)
 
 
 @app.get('/health')
